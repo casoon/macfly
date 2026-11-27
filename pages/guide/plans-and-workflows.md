@@ -59,6 +59,22 @@ is journaled. `--no-redact` only works in an interactive terminal.
 }
 ```
 
+## Touch ID approval
+
+By default you approve a plan by typing its random code. With
+`"approval": "touch_id"` in a profile, `macfly plan approve` shows the macOS
+Touch ID prompt (with the plan ID and the start of its hash) instead. The plan
+is then recorded as `approved_by: "human:touch_id"`. A terminal is still
+required, and without a Touch ID sensor macFly falls back to the code.
+
+```json
+{
+  "profiles": {
+    "default": { "preset": "balanced", "approval": "touch_id" }
+  }
+}
+```
+
 ## Supported Operations
 
 ### Apple Notes

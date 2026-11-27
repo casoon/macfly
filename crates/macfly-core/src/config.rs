@@ -68,10 +68,23 @@ impl Preset {
     }
 }
 
+/// Wie ein Mensch einen Plan freigibt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMethod {
+    /// Zufälligen Prüfcode im Terminal eintippen.
+    #[default]
+    Code,
+    /// Touch ID bestätigen; ohne Touch ID fällt macfly auf den Prüfcode zurück.
+    TouchId,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileConfig {
     #[serde(default)]
     pub preset: Preset,
+    #[serde(default)]
+    pub approval: ApprovalMethod,
     #[serde(default)]
     pub notes: NotesScopeConfig,
     #[serde(default)]
@@ -177,6 +190,7 @@ impl Default for ProfileConfig {
     fn default() -> Self {
         Self {
             preset: Preset::default(),
+            approval: ApprovalMethod::default(),
             notes: NotesScopeConfig {
                 allow_accounts: Vec::new(),
                 allow_folders: Vec::new(),

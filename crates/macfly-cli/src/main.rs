@@ -19,7 +19,8 @@ use macfly_adapters::notes::{ListNotesQuery, NotesAdapter};
 use macfly_adapters::photos::PhotosAdapter;
 use macfly_adapters::safari::SafariAdapter;
 use macfly_adapters::shortcuts::ShortcutsAdapter;
-use macfly_core::config::{Config, Preset, data_dir};
+use macfly_adapters::touch_id::{self, TouchIdResult};
+use macfly_core::config::{ApprovalMethod, Config, Preset, data_dir};
 use macfly_core::error::MacflyError;
 use macfly_core::import::{
     is_supported_note_file, is_supported_reminder_file, parse_notes_from_str,
@@ -1522,21 +1523,54 @@ fn handle_plan(cli: &Cli, action: &PlanAction) -> Result<(), MacflyError> {
             let plan = store.load(plan_id)?;
             let lang = Lang::detect();
             ui::render_plan_for_approval(&plan, cli.color.into(), lang, *details);
-            print!(
-                "\n{}",
-                match lang {
-                    Lang::De =>
-                        format!("Zur Freigabe Prüfcode '{}' eingeben: ", plan.approval_code),
-                    Lang::En => format!(
-                        "Type the confirmation code '{}' to approve: ",
-                        plan.approval_code
+            let mut touch_id_ok = false;
+            if profile.approval == ApprovalMethod::TouchId {
+                let short = plan.plan_hash.chars().take(12).collect::<String>();
+                let reason = format!(
+                    "{} {} ({short})",
+                    lang.t("macfly: Plan freigeben", "macfly: approve plan"),
+                    plan.plan_id
+                );
+                println!(
+                    "\n{}",
+                    lang.t("Bitte Touch ID bestätigen …", "Confirm with Touch ID …")
+                );
+                match touch_id::authenticate(&reason, 120)? {
+                    TouchIdResult::Approved => touch_id_ok = true,
+                    TouchIdResult::Denied => {
+                        return Err(MacflyError::ApprovalError(
+                            lang.t("Touch ID abgelehnt.", "Touch ID was declined.")
+                                .to_string(),
+                        ));
+                    }
+                    TouchIdResult::Unavailable => eprintln!(
+                        "{}",
+                        lang.t(
+                            "Touch ID nicht verfügbar, Prüfcode wird verwendet.",
+                            "Touch ID unavailable, using the confirmation code."
+                        )
                     ),
                 }
-            );
-            io::stdout().flush()?;
-            let mut answer = String::new();
-            io::stdin().read_line(&mut answer)?;
-            let approved = store.approve(plan_id, answer.trim())?;
+            }
+            let approved = if touch_id_ok {
+                store.approve_touch_id(plan_id)?
+            } else {
+                print!(
+                    "\n{}",
+                    match lang {
+                        Lang::De =>
+                            format!("Zur Freigabe Prüfcode '{}' eingeben: ", plan.approval_code),
+                        Lang::En => format!(
+                            "Type the confirmation code '{}' to approve: ",
+                            plan.approval_code
+                        ),
+                    }
+                );
+                io::stdout().flush()?;
+                let mut answer = String::new();
+                io::stdin().read_line(&mut answer)?;
+                store.approve(plan_id, answer.trim())?
+            };
             if *no_apply {
                 match cli.format {
                     OutputFormat::Pretty => {

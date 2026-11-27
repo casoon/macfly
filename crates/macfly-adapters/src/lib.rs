@@ -9,3 +9,4 @@ pub mod notes;
 pub mod photos;
 pub mod safari;
 pub mod shortcuts;
+pub mod touch_id;
