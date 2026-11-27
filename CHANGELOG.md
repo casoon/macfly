@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **CLI:** `"approval": "touch_id"` in a profile lets `plan approve` confirm with Touch ID instead of typing the code; without Touch ID it falls back to the code. Details: [Plans & Workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#touch-id-approval).
+- **CLI:** `"approval": "touch_id"` in a profile lets `plan approve` confirm with Touch ID instead of typing the code; without Touch ID it falls back to the code. `"approval": "system"` also accepts Apple Watch or the login password, for Macs without Touch ID. Details: [Plans & Workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#touch-id-approval).
 
 ## [0.7.1] - 2026-11-27
 

@@ -10,13 +10,14 @@ function readInput() {
 (function () {
   const input = readInput();
   const ctx = $.LAContext.alloc.init;
-  // 1 = deviceOwnerAuthenticationWithBiometrics: nur Touch ID, kein Passwort-Fallback
-  if (!ctx.canEvaluatePolicyError(1, Ref())) {
+  // 1 = nur Touch ID, 2 = Touch ID, Apple Watch oder Anmeldepasswort
+  const policy = input.allow_password ? 2 : 1;
+  if (!ctx.canEvaluatePolicyError(policy, Ref())) {
     return JSON.stringify({ available: false, approved: false });
   }
   let done = false;
   let approved = false;
-  ctx.evaluatePolicyLocalizedReasonReply(1, String(input.reason || "macfly"), function (ok) {
+  ctx.evaluatePolicyLocalizedReasonReply(policy, String(input.reason || "macfly"), function (ok) {
     approved = ok === true;
     done = true;
   });

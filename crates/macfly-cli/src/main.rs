@@ -1523,8 +1523,9 @@ fn handle_plan(cli: &Cli, action: &PlanAction) -> Result<(), MacflyError> {
             let plan = store.load(plan_id)?;
             let lang = Lang::detect();
             ui::render_plan_for_approval(&plan, cli.color.into(), lang, *details);
+            let system = profile.approval == ApprovalMethod::System;
             let mut touch_id_ok = false;
-            if profile.approval == ApprovalMethod::TouchId {
+            if profile.approval != ApprovalMethod::Code {
                 let short = plan.plan_hash.chars().take(12).collect::<String>();
                 let reason = format!(
                     "{} {} ({short})",
@@ -1533,9 +1534,13 @@ fn handle_plan(cli: &Cli, action: &PlanAction) -> Result<(), MacflyError> {
                 );
                 println!(
                     "\n{}",
-                    lang.t("Bitte Touch ID bestätigen …", "Confirm with Touch ID …")
+                    if system {
+                        lang.t("Bitte am Mac bestätigen …", "Confirm on your Mac …")
+                    } else {
+                        lang.t("Bitte Touch ID bestätigen …", "Confirm with Touch ID …")
+                    }
                 );
-                match touch_id::authenticate(&reason, 120)? {
+                match touch_id::authenticate(&reason, system, 120)? {
                     TouchIdResult::Approved => touch_id_ok = true,
                     TouchIdResult::Denied => {
                         return Err(MacflyError::ApprovalError(
@@ -1553,7 +1558,11 @@ fn handle_plan(cli: &Cli, action: &PlanAction) -> Result<(), MacflyError> {
                 }
             }
             let approved = if touch_id_ok {
-                store.approve_touch_id(plan_id)?
+                if system {
+                    store.approve_system_auth(plan_id)?
+                } else {
+                    store.approve_touch_id(plan_id)?
+                }
             } else {
                 print!(
                     "\n{}",

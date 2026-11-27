@@ -908,6 +908,11 @@ impl PlanStore {
         self.approve_checked(plan_id, None, "human:touch_id")
     }
 
+    /// Freigabe nach erfolgreicher macOS-Authentifizierung (Touch ID, Watch oder Passwort).
+    pub fn approve_system_auth(&self, plan_id: &str) -> Result<StoredPlan, MacflyError> {
+        self.approve_checked(plan_id, None, "human:system_auth")
+    }
+
     fn approve_checked(
         &self,
         plan_id: &str,

@@ -77,6 +77,8 @@ pub enum ApprovalMethod {
     Code,
     /// Touch ID bestätigen; ohne Touch ID fällt macfly auf den Prüfcode zurück.
     TouchId,
+    /// macOS-Dialog: Touch ID, Apple Watch oder Anmeldepasswort. Auch auf Macs ohne Touch ID.
+    System,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
