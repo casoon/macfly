@@ -13,6 +13,7 @@ use macfly_adapters::context::{
     build_daily_brief, build_meeting_prep, build_person_context, build_weekly_review,
 };
 use macfly_adapters::executor::apply_approved_plan;
+use macfly_adapters::hygiene::HygieneAdapter;
 use macfly_adapters::index::SearchIndex;
 use macfly_adapters::mail::{ListMailQuery, MailAdapter};
 use macfly_adapters::music::MusicAdapter;
@@ -128,6 +129,11 @@ enum Commands {
     Music {
         #[command(subcommand)]
         action: MusicAction,
+    },
+    /// Workspace-Hygiene: Downloads, Schreibtisch und Build-Artefakte prüfen, Aufräumen nur per Papierkorb-Plan
+    Hygiene {
+        #[command(subcommand)]
+        action: HygieneAction,
     },
     /// Lokaler Volltextindex (SQLite FTS5) über Notizen und Mails
     Index {
@@ -377,6 +383,31 @@ enum RemindersAction {
         input: PathBuf,
         #[arg(long)]
         list: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum HygieneAction {
+    /// Alte und große Objekte sowie Build-Artefakte in den erlaubten Ordnern auflisten (nur lesend)
+    Audit {
+        /// Nur diese erlaubten Ordner prüfen (Standard: alle in `hygiene.allow_dirs`)
+        #[arg(long = "dir")]
+        dirs: Vec<String>,
+        /// Ab wie vielen Tagen ohne Nutzung ein Objekt als alt gilt
+        #[arg(long, default_value_t = 90)]
+        older_than_days: u64,
+        /// Ab welcher Größe (MB) ein Objekt als groß gilt
+        #[arg(long, default_value_t = 100)]
+        min_size_mb: u64,
+    },
+    /// Erstellt einen Plan (`files_trash`): Objekte in den Papierkorb legen, nichts wird gelöscht
+    Trash {
+        /// Pfade unterhalb der erlaubten Ordner
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Hinweis für die Vorschau
+        #[arg(long)]
+        label: Option<String>,
     },
 }
 
@@ -774,6 +805,7 @@ fn run(cli: &Cli) -> Result<(), MacflyError> {
         Commands::Reminders { action } => handle_reminders(cli, action),
         Commands::Music { action } => handle_music(cli, action),
         Commands::Index { action } => handle_index(cli, action),
+        Commands::Hygiene { action } => handle_hygiene(cli, action),
         Commands::Shortcuts { action } => handle_shortcuts(cli, action),
         Commands::Contacts { action } => handle_contacts(cli, action),
         Commands::Safari { action } => handle_safari(cli, action),
@@ -1885,6 +1917,89 @@ fn handle_reminders(cli: &Cli, action: &RemindersAction) -> Result<(), MacflyErr
                     input.display()
                 )),
                 operations,
+            };
+            let plan = store.create(profile_name, profile, proposal, 900)?;
+            emit_plan(cli, &plan)?;
+            Ok(())
+        }
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut v = bytes as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
+
+fn handle_hygiene(cli: &Cli, action: &HygieneAction) -> Result<(), MacflyError> {
+    let (cfg, _, _) = Config::load_or_default(cli.config.as_deref())?;
+    let (profile_name, profile) = cfg.profile(cli.profile.as_deref())?;
+    match action {
+        HygieneAction::Audit {
+            dirs,
+            older_than_days,
+            min_size_mb,
+        } => {
+            let rep = HygieneAdapter::new(cfg.script_timeout_secs).audit(
+                profile,
+                dirs,
+                *older_than_days,
+                *min_size_mb,
+            )?;
+            if !matches!(cli.format, OutputFormat::Pretty) {
+                return emit_json(cli.format, &rep);
+            }
+            println!("Geprüft: {}", rep.roots.join(", "));
+            let sections = [
+                (
+                    format!("Seit {} Tagen unbenutzt", rep.older_than_days),
+                    &rep.stale,
+                ),
+                (format!("Größer als {} MB", rep.min_size_mb), &rep.large),
+                ("Build-Artefakte".to_string(), &rep.artifacts),
+            ];
+            for (title, items) in sections {
+                println!("\n{title} ({})", items.len());
+                for i in items.iter().take(15) {
+                    println!(
+                        "  {:>9}  {:>4} T  {}",
+                        human_size(i.size_bytes),
+                        i.last_used_days,
+                        i.path
+                    );
+                }
+                if items.len() > 15 {
+                    println!(
+                        "  … und {} weitere (--format json zeigt alle)",
+                        items.len() - 15
+                    );
+                }
+            }
+            println!(
+                "\nAlt: {}, Build-Artefakte: {}. Aufräumen: macfly hygiene trash <pfad>…",
+                human_size(rep.stale_bytes),
+                human_size(rep.artifact_bytes)
+            );
+            Ok(())
+        }
+        HygieneAction::Trash { paths, label } => {
+            let store = PlanStore::default_store();
+            let proposal = PlanProposal {
+                schema_version: "1.0".to_string(),
+                summary: Some(format!("{} Objekt(e) in den Papierkorb", paths.len())),
+                operations: vec![PlanOperation::FilesTrash {
+                    paths: paths.clone(),
+                    label: label.clone(),
+                }],
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
             emit_plan(cli, &plan)?;

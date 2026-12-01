@@ -42,8 +42,8 @@ Each profile has a `preset` that decides which plans run without asking you.
 | Preset | Runs automatically | Needs your approval |
 |---|---|---|
 | `strict` | nothing | every change |
-| `balanced` (default) | `notes_create`, `notes_create_folder`, `mail_create_draft`, `mail_mark_read`, `reminders_create`, `music_playlist_add` — up to 5 operations per plan | `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `photos_export`, `shortcuts_run`, and any plan with more than 5 operations |
-| `open` | additionally `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `photos_export` — in any number | `shortcuts_run` |
+| `balanced` (default) | `notes_create`, `notes_create_folder`, `mail_create_draft`, `mail_mark_read`, `reminders_create`, `music_playlist_add` — up to 5 operations per plan | `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `photos_export`, `files_trash`, `shortcuts_run`, and any plan with more than 5 operations |
+| `open` | additionally `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `photos_export` — in any number | `files_trash`, `shortcuts_run` |
 
 In every preset, scope rules (`deny_folders`, `deny_mailboxes`, allowlists) and
 DLP redaction apply, mails are only ever saved as drafts, and every applied plan
@@ -187,3 +187,18 @@ authentication dialog and accepts any of the three; the plan is recorded as
 > tracks by persistent ID (from `macfly music tracks` or `music_stats`). IDs
 > that are no longer in the library are skipped and reported. See
 > [Apple Music](../music/).
+
+### Files
+
+```json
+{
+  "summary": "Clear old installers",
+  "operations": [
+    { "action": "files_trash", "paths": ["~/Downloads/old.dmg"], "label": "old installers" }
+  ]
+}
+```
+
+> `files_trash` moves items to the Trash through Finder, only below
+> `hygiene.allow_dirs`. It always needs approval. See
+> [Workspace hygiene](../hygiene/).

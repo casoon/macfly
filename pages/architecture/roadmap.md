@@ -37,6 +37,9 @@ order: 3
 - **Apple Music:** playlists and tracks, listening statistics from the play
   counters (`music stats`, CSV/JSON), and playlists built via plan
   (`music_playlist_add`)
+- **Workspace hygiene (`macfly hygiene`):** read-only audit of Downloads,
+  Desktop and build artifacts, cleanup only as an approved plan that moves
+  items to the Trash (`files_trash`), limited by `hygiene.allow_dirs`
 - **Local full-text index (`macfly index`):** SQLite FTS5 over notes and mail,
   filled through the adapters (profile scopes and DLP redaction apply), updated
   incrementally, no access to private Apple databases
@@ -64,7 +67,4 @@ order: 3
   agents can run with zero macOS Automation rights
 - **Plan-hash-bound approval:** Touch ID approval exists (`approval` in the
   profile); binding it cryptographically to the canonical SHA-256 plan hash
-  needs the broker below
-- **Focused Workspace Hygiene:** Deliberate, non-bloated audit & plan workflows
-  for Downloads, Desktop, browser tabs, and stale build artifacts (always via
-  macOS Trash, never blind `rm -rf`)
+  needs the broker

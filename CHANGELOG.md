@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **CLI:** `macfly hygiene audit` lists old and large items and build artifacts in Downloads, Desktop and other allowed folders; `macfly hygiene trash` plans moving items to the Trash. Details: [Workspace hygiene](https://casoon.github.io/macfly/docs/guide/hygiene/).
+- **Plans:** `files_trash` moves items below `hygiene.allow_dirs` to the Trash through Finder; it is high risk and always needs approval.
+
 ## [0.9.0] - 2026-12-01
 
 ### Added
