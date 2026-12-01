@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
+    <img src="assets/brand/logo.svg" alt="MacFly" height="48">
+  </picture>
+</p>
+
 # macfly
 
 **Let AI work with your Mac. On your terms.**
@@ -8,7 +15,7 @@ MacFly is a **Controlled AI Access Layer** for macOS in pure Rust — giving AI 
 
 **macOS only** — MacFly runs on Macs (Apple Silicon or Intel) and drives the Apple apps through macOS Automation. There is no Windows, Linux or iOS version.
 
-**Website:** [casoon.github.io/macfly](https://casoon.github.io/macfly/) · [Use Cases & Prompts](https://casoon.github.io/macfly/demo/) · [Changelog](https://casoon.github.io/macfly/changelog/)
+**Website:** [casoon.github.io/macfly](https://casoon.github.io/macfly/) · [Apps](https://casoon.github.io/macfly/demo/) · [Cookbook](https://casoon.github.io/macfly/cookbook/) · [Changelog](https://casoon.github.io/macfly/changelog/)
 
 ![MacFly terminal demo: macfly doctor, notes audit, and 360° person dossier](./assets/casts/hero.svg)
 
