@@ -17,3 +17,4 @@ macfly-core = { version = "0.9.0", path = "../macfly-core" }
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
+sha2.workspace = true

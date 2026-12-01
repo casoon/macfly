@@ -86,10 +86,71 @@ pub enum PlanOperation {
         from_mailbox: String,
         to_mailbox: String,
     },
+    /// Setzt oder entfernt die Markierung (Flagge) mehrerer Mails.
+    MailFlag {
+        account: String,
+        mailbox: String,
+        local_ids: Vec<String>,
+        flagged: bool,
+    },
+    /// Verschiebt mehrere Mails eines Postfachs in ein anderes (eine Operation statt vieler).
+    MailMoveBatch {
+        account: String,
+        from_mailbox: String,
+        to_mailbox: String,
+        local_ids: Vec<String>,
+    },
+    /// Speichert Anhänge ausgewählter Mails als neue Dateien (nie überschreibend).
+    MailSaveAttachments {
+        account: String,
+        mailbox: String,
+        local_ids: Vec<String>,
+        destination: String,
+        /// Nur diese Endungen (ohne Punkt, z. B. `pdf`); leer: alle.
+        #[serde(default)]
+        ext: Vec<String>,
+    },
     ShortcutsRun {
         name: String,
         #[serde(default)]
         input: Option<String>,
+    },
+    /// Schließt Erinnerungen ab (oder öffnet sie wieder).
+    RemindersComplete {
+        reminders: Vec<ReminderRef>,
+        #[serde(default = "default_true")]
+        completed: bool,
+    },
+    /// Setzt ein neues Fälligkeitsdatum (ISO, z. B. `2026-12-24T09:00`).
+    RemindersReschedule {
+        reminders: Vec<ReminderRef>,
+        due: String,
+    },
+    /// Verschiebt Erinnerungen in eine andere Liste.
+    RemindersMove {
+        reminders: Vec<ReminderRef>,
+        to_list: String,
+    },
+    /// Legt einen Kalendereintrag an. Keine Teilnehmer, es werden keine Einladungen verschickt.
+    CalendarCreateEvent {
+        #[serde(default)]
+        calendar: Option<String>,
+        title: String,
+        /// ISO-Zeitpunkt in lokaler Zeit, z. B. `2026-12-03T14:00`.
+        start: String,
+        end: String,
+        #[serde(default)]
+        location: Option<String>,
+        #[serde(default)]
+        notes: Option<String>,
+    },
+    /// Importiert Bilddateien eines Ordners in Apple Fotos (optional in ein Album).
+    PhotosImport {
+        source_dir: String,
+        #[serde(default)]
+        album: Option<String>,
+        #[serde(default)]
+        recursive: bool,
     },
     RemindersCreate {
         #[serde(default)]
@@ -126,6 +187,29 @@ pub enum PlanOperation {
         #[serde(default)]
         label: Option<String>,
     },
+}
+
+/// Verweis auf eine Erinnerung; der Titel dient als Gegenprobe, falls sich die ID geändert hat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReminderRef {
+    pub id: String,
+    pub title: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Prüft grob `YYYY-MM-DDTHH:MM[:SS]` (lokale Zeit, ohne Zeitzone).
+fn is_local_iso(s: &str) -> bool {
+    let b = s.as_bytes();
+    (b.len() == 16 || b.len() == 19)
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            _ => c.is_ascii_digit(),
+        })
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +354,13 @@ pub const ACTION_RISKS: &[(&str, RiskLevel)] = &[
     ("mail_mark_read", RiskLevel::Low),
     ("reminders_create", RiskLevel::Low),
     ("music_playlist_add", RiskLevel::Low),
+    ("mail_flag", RiskLevel::Low),
+    ("reminders_complete", RiskLevel::Low),
+    ("reminders_reschedule", RiskLevel::Low),
+    ("calendar_create_event", RiskLevel::Low),
+    ("reminders_move", RiskLevel::Medium),
+    ("mail_move_batch", RiskLevel::Medium),
+    ("mail_save_attachments", RiskLevel::Medium),
     ("photos_export", RiskLevel::Medium),
     ("notes_append", RiskLevel::Medium),
     ("notes_move", RiskLevel::Medium),
@@ -277,6 +368,7 @@ pub const ACTION_RISKS: &[(&str, RiskLevel)] = &[
     ("notes_delete_empty_folder", RiskLevel::Medium),
     ("mail_move", RiskLevel::Medium),
     ("files_trash", RiskLevel::High),
+    ("photos_import", RiskLevel::High),
     ("shortcuts_run", RiskLevel::High),
 ];
 
@@ -319,25 +411,37 @@ impl PlanOperation {
             | Self::MailCreateDraft { .. }
             | Self::MailMarkRead { .. }
             | Self::RemindersCreate { .. }
-            | Self::MusicPlaylistAdd { .. } => RiskLevel::Low,
+            | Self::MusicPlaylistAdd { .. }
+            | Self::MailFlag { .. }
+            | Self::RemindersComplete { .. }
+            | Self::RemindersReschedule { .. }
+            | Self::CalendarCreateEvent { .. } => RiskLevel::Low,
             Self::NotesAppend { .. }
             | Self::NotesMove { .. }
             | Self::NotesMoveFolderContents { .. }
             | Self::NotesDeleteEmptyFolder { .. }
             | Self::MailMove { .. }
+            | Self::MailMoveBatch { .. }
+            | Self::RemindersMove { .. }
+            // Schreibt Anhänge als neue Dateien.
+            | Self::MailSaveAttachments { .. }
             // Schreibt private Fotos als Dateien auf die Platte, auch wenn nichts überschrieben wird.
             | Self::PhotosExport { .. } => RiskLevel::Medium,
             // Kurzbefehle können beliebige Nebenwirkungen in macOS/externen Diensten auslösen.
             Self::ShortcutsRun { .. } => RiskLevel::High,
             // Entfernt Nutzerdateien vom Ort, auch wenn der Papierkorb sie zurückgibt.
             Self::FilesTrash { .. } => RiskLevel::High,
+            // Legt Bilder dauerhaft in der Mediathek an; rückgängig nur über „Zuletzt gelöscht“.
+            Self::PhotosImport { .. } => RiskLevel::High,
         }
     }
 
     pub fn reversibility(&self) -> Reversibility {
         match self {
             Self::ShortcutsRun { .. } => Reversibility::Irreversible,
-            Self::NotesAppend { .. } | Self::FilesTrash { .. } => Reversibility::BestEffort,
+            Self::NotesAppend { .. } | Self::FilesTrash { .. } | Self::PhotosImport { .. } => {
+                Reversibility::BestEffort
+            }
             _ => Reversibility::Reversible,
         }
     }
@@ -439,6 +543,66 @@ impl PlanOperation {
             } => {
                 lines.push(format!("    Playlist: {playlist}"));
                 lines.push(format!("    Titel:    {}", track_ids.len()));
+            }
+            Self::MailFlag { local_ids, .. } | Self::MailMoveBatch { local_ids, .. } => {
+                lines.push(format!("    Mails:       {}", local_ids.len()));
+                lines.extend(local_ids.iter().take(20).map(|i| format!("    → {i}")));
+            }
+            Self::MailSaveAttachments {
+                local_ids,
+                destination,
+                ext,
+                ..
+            } => {
+                lines.push(format!("    Mails:       {}", local_ids.len()));
+                lines.push(format!("    Ziel:        {destination}"));
+                if !ext.is_empty() {
+                    lines.push(format!("    Nur:         {}", ext.join(", ")));
+                }
+            }
+            Self::RemindersComplete { reminders, .. }
+            | Self::RemindersReschedule { reminders, .. }
+            | Self::RemindersMove { reminders, .. } => {
+                lines.extend(
+                    reminders
+                        .iter()
+                        .take(20)
+                        .map(|r| format!("    → {}", r.title)),
+                );
+            }
+            Self::CalendarCreateEvent {
+                calendar,
+                title,
+                start,
+                end,
+                location,
+                notes,
+            } => {
+                lines.push(format!("    Titel:       {title}"));
+                lines.push(format!("    Zeit:        {start} – {end}"));
+                if let Some(c) = calendar {
+                    lines.push(format!("    Kalender:    {c}"));
+                }
+                if let Some(l) = location {
+                    lines.push(format!("    Ort:         {l}"));
+                }
+                if let Some(n) = notes {
+                    lines.push(format!("    Notiz:       {n}"));
+                }
+            }
+            Self::PhotosImport {
+                source_dir,
+                album,
+                recursive,
+            } => {
+                lines.push(format!("    Quelle:      {source_dir}"));
+                if let Some(a) = album {
+                    lines.push(format!("    Album:       {a}"));
+                }
+                lines.push(format!(
+                    "    Unterordner: {}",
+                    if *recursive { "ja" } else { "nein" }
+                ));
             }
             Self::FilesTrash { paths, label } => {
                 if let Some(l) = label {
@@ -582,6 +746,66 @@ impl PlanOperation {
             } => format!(
                 "[music.playlist_add] {} Titel → Playlist '{playlist}'",
                 track_ids.len()
+            ),
+            Self::MailFlag {
+                local_ids, flagged, ..
+            } => format!(
+                "[mail.flag] {} Mail(s) {}",
+                local_ids.len(),
+                if *flagged {
+                    "markieren"
+                } else {
+                    "Markierung entfernen"
+                }
+            ),
+            Self::MailMoveBatch {
+                local_ids,
+                from_mailbox,
+                to_mailbox,
+                ..
+            } => format!(
+                "[mail.move_batch] {} Mail(s) von '{from_mailbox}' → '{to_mailbox}'",
+                local_ids.len()
+            ),
+            Self::MailSaveAttachments {
+                local_ids,
+                destination,
+                ..
+            } => format!(
+                "[mail.save_attachments] Anhänge von {} Mail(s) → '{destination}'",
+                local_ids.len()
+            ),
+            Self::RemindersComplete {
+                reminders,
+                completed,
+            } => format!(
+                "[reminders.complete] {} Erinnerung(en) {}",
+                reminders.len(),
+                if *completed {
+                    "abschließen"
+                } else {
+                    "wieder öffnen"
+                }
+            ),
+            Self::RemindersReschedule { reminders, due } => format!(
+                "[reminders.reschedule] {} Erinnerung(en) auf {due}",
+                reminders.len()
+            ),
+            Self::RemindersMove { reminders, to_list } => format!(
+                "[reminders.move] {} Erinnerung(en) → Liste '{to_list}'",
+                reminders.len()
+            ),
+            Self::CalendarCreateEvent {
+                title, start, end, ..
+            } => format!("[calendar.create_event] '{title}' {start} – {end}"),
+            Self::PhotosImport {
+                source_dir, album, ..
+            } => format!(
+                "[photos.import] Ordner '{source_dir}' → Fotos{}",
+                album
+                    .as_ref()
+                    .map(|a| format!(" (Album '{a}')"))
+                    .unwrap_or_default()
             ),
             Self::FilesTrash { paths, .. } => {
                 format!("[files.trash] {} Objekt(e) → Papierkorb", paths.len())
@@ -751,6 +975,91 @@ impl PlanOperation {
                             .to_string(),
                     ));
                 }
+            }
+            Self::MailFlag {
+                account,
+                mailbox,
+                local_ids,
+                ..
+            }
+            | Self::MailMoveBatch {
+                account,
+                from_mailbox: mailbox,
+                local_ids,
+                ..
+            }
+            | Self::MailSaveAttachments {
+                account,
+                mailbox,
+                local_ids,
+                ..
+            } => {
+                if local_ids.is_empty() {
+                    return Err(MacflyError::PlanError(
+                        "Mail-Operation benötigt mindestens eine Mail-ID".to_string(),
+                    ));
+                }
+                if !profile.mail.is_account_allowed(account) {
+                    return Err(MacflyError::ScopeDenied(format!(
+                        "Mail-Account '{account}' ist im Profil '{profile_name}' nicht freigegeben"
+                    )));
+                }
+                if !profile.mail.is_mailbox_allowed(mailbox) {
+                    return Err(MacflyError::ScopeDenied(format!(
+                        "Postfach '{mailbox}' ist im Profil '{profile_name}' gesperrt"
+                    )));
+                }
+                if let Self::MailMoveBatch { to_mailbox, .. } = self
+                    && !profile.mail.is_mailbox_allowed(to_mailbox)
+                {
+                    return Err(MacflyError::ScopeDenied(format!(
+                        "Postfach '{to_mailbox}' ist im Profil '{profile_name}' gesperrt"
+                    )));
+                }
+                if let Self::MailSaveAttachments { destination, .. } = self {
+                    profile.export.check_destination(destination)?;
+                }
+            }
+            Self::RemindersComplete { reminders, .. }
+            | Self::RemindersReschedule { reminders, .. }
+            | Self::RemindersMove { reminders, .. } => {
+                if reminders.is_empty() || reminders.iter().any(|r| r.id.trim().is_empty()) {
+                    return Err(MacflyError::PlanError(
+                        "Reminders-Operation benötigt Erinnerungen mit ID".to_string(),
+                    ));
+                }
+                if let Self::RemindersReschedule { due, .. } = self
+                    && !is_local_iso(due)
+                {
+                    return Err(MacflyError::PlanError(
+                        "reminders.reschedule: `due` muss `YYYY-MM-DDTHH:MM` sein".to_string(),
+                    ));
+                }
+                if let Self::RemindersMove { to_list, .. } = self
+                    && to_list.trim().is_empty()
+                {
+                    return Err(MacflyError::PlanError(
+                        "reminders.move benötigt eine Zielliste".to_string(),
+                    ));
+                }
+            }
+            Self::CalendarCreateEvent {
+                title, start, end, ..
+            } => {
+                if title.trim().is_empty() {
+                    return Err(MacflyError::PlanError(
+                        "calendar.create_event benötigt einen Titel".to_string(),
+                    ));
+                }
+                if !is_local_iso(start) || !is_local_iso(end) || end <= start {
+                    return Err(MacflyError::PlanError(
+                        "calendar.create_event: `start`/`end` als `YYYY-MM-DDTHH:MM`, Ende nach Start"
+                            .to_string(),
+                    ));
+                }
+            }
+            Self::PhotosImport { source_dir, .. } => {
+                profile.export.check_destination(source_dir)?;
             }
             Self::FilesTrash { paths, .. } => {
                 if paths.is_empty() {
@@ -1151,6 +1460,70 @@ mod tests {
         assert!(store.approve_touch_id(&plan.plan_id).is_err());
     }
 
+    #[test]
+    fn new_operations_validate_input_and_scope() {
+        let profile = ProfileConfig::default();
+        let check = |op: PlanOperation| op.validate_against_profile("default", &profile);
+        let r = |id: &str| ReminderRef {
+            id: id.to_string(),
+            title: "t".to_string(),
+        };
+        assert!(
+            check(PlanOperation::RemindersReschedule {
+                reminders: vec![r("1")],
+                due: "morgen".to_string(),
+            })
+            .is_err()
+        );
+        assert!(
+            check(PlanOperation::RemindersComplete {
+                reminders: vec![],
+                completed: true,
+            })
+            .is_err()
+        );
+        assert!(
+            check(PlanOperation::CalendarCreateEvent {
+                calendar: None,
+                title: "x".to_string(),
+                start: "2026-12-03T15:00".to_string(),
+                end: "2026-12-03T14:00".to_string(),
+                location: None,
+                notes: None,
+            })
+            .is_err()
+        );
+        assert!(
+            check(PlanOperation::CalendarCreateEvent {
+                calendar: None,
+                title: "x".to_string(),
+                start: "2026-12-03T14:00".to_string(),
+                end: "2026-12-03T15:00".to_string(),
+                location: None,
+                notes: None,
+            })
+            .is_ok()
+        );
+        assert!(
+            check(PlanOperation::MailSaveAttachments {
+                account: "A".to_string(),
+                mailbox: "INBOX".to_string(),
+                local_ids: vec!["1".to_string()],
+                destination: "~/Library/x".to_string(),
+                ext: vec![],
+            })
+            .is_err()
+        );
+        assert!(
+            check(PlanOperation::PhotosImport {
+                source_dir: "/etc".to_string(),
+                album: None,
+                recursive: false,
+            })
+            .is_err()
+        );
+    }
+
     fn create_folder_op(name: &str) -> PlanOperation {
         PlanOperation::NotesCreateFolder {
             account: None,
@@ -1248,6 +1621,59 @@ mod tests {
             PlanOperation::FilesTrash {
                 paths: vec!["~/Downloads/a.zip".to_string()],
                 label: None,
+            },
+            PlanOperation::MailFlag {
+                account: "A".to_string(),
+                mailbox: "INBOX".to_string(),
+                local_ids: vec!["1".to_string()],
+                flagged: true,
+            },
+            PlanOperation::MailMoveBatch {
+                account: "A".to_string(),
+                from_mailbox: "INBOX".to_string(),
+                to_mailbox: "Archive".to_string(),
+                local_ids: vec!["1".to_string()],
+            },
+            PlanOperation::MailSaveAttachments {
+                account: "A".to_string(),
+                mailbox: "INBOX".to_string(),
+                local_ids: vec!["1".to_string()],
+                destination: "~/Documents/x".to_string(),
+                ext: Vec::new(),
+            },
+            PlanOperation::RemindersComplete {
+                reminders: vec![ReminderRef {
+                    id: "1".to_string(),
+                    title: "t".to_string(),
+                }],
+                completed: true,
+            },
+            PlanOperation::RemindersReschedule {
+                reminders: vec![ReminderRef {
+                    id: "1".to_string(),
+                    title: "t".to_string(),
+                }],
+                due: "2026-12-24T09:00".to_string(),
+            },
+            PlanOperation::RemindersMove {
+                reminders: vec![ReminderRef {
+                    id: "1".to_string(),
+                    title: "t".to_string(),
+                }],
+                to_list: "L".to_string(),
+            },
+            PlanOperation::CalendarCreateEvent {
+                calendar: None,
+                title: "t".to_string(),
+                start: "2026-12-03T14:00".to_string(),
+                end: "2026-12-03T15:00".to_string(),
+                location: None,
+                notes: None,
+            },
+            PlanOperation::PhotosImport {
+                source_dir: "~/Pictures/in".to_string(),
+                album: None,
+                recursive: false,
             },
         ];
         for op in samples {

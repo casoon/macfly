@@ -18,7 +18,7 @@ export default defineConfig({
         { label: 'docs.rs', href: 'https://docs.rs/macfly' },
         { label: 'GitHub Releases', href: 'https://github.com/casoon/macfly/releases' },
       ],
-      demo: 'Use Cases',
+      demo: 'Apps',
       showcase: false,
       changelog: '../CHANGELOG.md',
       docsGroups: {

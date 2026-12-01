@@ -42,8 +42,8 @@ Each profile has a `preset` that decides which plans run without asking you.
 | Preset | Runs automatically | Needs your approval |
 |---|---|---|
 | `strict` | nothing | every change |
-| `balanced` (default) | `notes_create`, `notes_create_folder`, `mail_create_draft`, `mail_mark_read`, `reminders_create`, `music_playlist_add` — up to 5 operations per plan | `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `photos_export`, `files_trash`, `shortcuts_run`, and any plan with more than 5 operations |
-| `open` | additionally `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `photos_export` — in any number | `files_trash`, `shortcuts_run` |
+| `balanced` (default) | `notes_create`, `notes_create_folder`, `mail_create_draft`, `mail_mark_read`, `mail_flag`, `reminders_create`, `reminders_complete`, `reminders_reschedule`, `calendar_create_event`, `music_playlist_add` — up to 5 operations per plan | `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `mail_move_batch`, `mail_save_attachments`, `reminders_move`, `photos_export`, `photos_import`, `files_trash`, `shortcuts_run`, and any plan with more than 5 operations |
+| `open` | additionally `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `mail_move_batch`, `mail_save_attachments`, `reminders_move`, `photos_export` — in any number | `photos_import`, `files_trash`, `shortcuts_run` |
 
 In every preset, scope rules (`deny_folders`, `deny_mailboxes`, allowlists) and
 DLP redaction apply, mails are only ever saved as drafts, and every applied plan
@@ -167,6 +167,87 @@ authentication dialog and accepts any of the three; the plan is recorded as
 > configured Apple Mail signature (`signature.source = "apple-mail"`) and opens
 > the message as a **draft** for human review — MacFly never sends emails
 > unattended.
+
+### Mail triage and attachments
+
+```json
+{
+  "summary": "Archive newsletters and keep the invoices",
+  "operations": [
+    {
+      "action": "mail_move_batch",
+      "account": "iCloud",
+      "from_mailbox": "INBOX",
+      "to_mailbox": "Archive",
+      "local_ids": ["122070", "122077"]
+    },
+    { "action": "mail_flag", "account": "iCloud", "mailbox": "INBOX", "local_ids": ["122081"], "flagged": true },
+    {
+      "action": "mail_save_attachments",
+      "account": "iCloud",
+      "mailbox": "INBOX",
+      "local_ids": ["122090"],
+      "destination": "~/Documents/Invoices",
+      "ext": ["pdf"]
+    }
+  ]
+}
+```
+
+> `mail_move_batch` moves many messages as one operation, so a clean-up plan stays
+> readable and does not count as dozens of operations. Nothing is deleted. Saved
+> attachments never overwrite a file (a number is appended) and the journal records a
+> SHA-256 for each one. The target folder follows `export.allow_dirs`.
+
+### Reminders and Calendar
+
+```json
+{
+  "summary": "Tidy reminders and block focus time",
+  "operations": [
+    {
+      "action": "reminders_complete",
+      "reminders": [{ "id": "x-apple-reminder://ABC", "title": "Old task" }]
+    },
+    {
+      "action": "reminders_reschedule",
+      "reminders": [{ "id": "x-apple-reminder://DEF", "title": "Call back" }],
+      "due": "2026-12-14T09:00"
+    },
+    {
+      "action": "reminders_move",
+      "reminders": [{ "id": "x-apple-reminder://GHI", "title": "Fence" }],
+      "to_list": "Someday"
+    },
+    {
+      "action": "calendar_create_event",
+      "calendar": "Work",
+      "title": "Focus: proposal",
+      "start": "2026-12-03T14:00",
+      "end": "2026-12-03T16:00"
+    }
+  ]
+}
+```
+
+> Reminders are referenced by ID and title; an item whose title changed since the audit
+> is skipped and reported. Reminders are never deleted. `calendar_create_event` has no
+> attendees, so no invitations are sent. Times are local, `YYYY-MM-DDTHH:MM`.
+
+### Apple Photos import
+
+```json
+{
+  "summary": "Import the Lightroom export",
+  "operations": [
+    { "action": "photos_import", "source_dir": "~/Pictures/LR-Export", "album": "Archive", "recursive": true }
+  ]
+}
+```
+
+> `photos_import` is high risk and always needs approval: Photos keeps the pictures, and
+> only its Recently Deleted album undoes an import. `macfly photos import --from …`
+> prints a report first (file types, how many have an embedded capture date).
 
 ### Apple Music
 

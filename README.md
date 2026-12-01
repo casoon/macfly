@@ -114,6 +114,15 @@ macfly music playlists
 macfly music stats --top 10 --csv ./music.csv
 macfly music add --playlist "Rediscovered" <track-id> <track-id>
 
+# Triage and housekeeping across apps
+macfly mail audit
+macfly mail attachments --from billing --ext pdf
+macfly mail save-attachments --account iCloud --to ~/Documents/Invoices <local-id>
+macfly reminders audit
+macfly calendar conflicts --days 14
+macfly calendar add --title "Focus" --start 2026-12-03T14:00 --end 2026-12-03T16:00
+macfly photos import --from ~/Pictures/LR-Export --album "Archive" --recursive
+
 # Broker: agents run commands without macOS rights of their own
 macfly --profile mcp broker serve        # you, in a terminal with the rights
 MACFLY_BROKER=1 macfly --format agent notes list   # the agent

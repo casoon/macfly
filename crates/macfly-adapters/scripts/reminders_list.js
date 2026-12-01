@@ -27,6 +27,7 @@ function isoOrNull(val) {
   const Reminders = Application("Reminders");
   const lists = Reminders.lists();
   const out = [];
+  const listSummaries = [];
 
   for (let i = 0; i < lists.length; i++) {
     const lst = lists[i];
@@ -41,7 +42,21 @@ function isoOrNull(val) {
     } catch (_) {
       names = [];
     }
+    listSummaries.push({ name: listName, open_count: names.length });
     if (names.length === 0) continue;
+
+    let ids = [];
+    let created = [];
+    try {
+      ids = open.id() || [];
+    } catch (_) {
+      ids = new Array(names.length).fill("");
+    }
+    try {
+      created = open.creationDate() || [];
+    } catch (_) {
+      created = new Array(names.length).fill(null);
+    }
 
     let dues = [];
     let priorities = [];
@@ -67,7 +82,9 @@ function isoOrNull(val) {
       if (overdueOnly && !overdue) continue;
 
       out.push({
+        id: String(ids[j] || ""),
         list: listName,
+        created_at: isoOrNull(created[j]),
         title: title,
         due_at: due,
         overdue: overdue,
@@ -83,6 +100,7 @@ function isoOrNull(val) {
 
   return JSON.stringify({
     total_matched: out.length,
+    lists: listSummaries,
     reminders: limit > 0 ? out.slice(0, limit) : out,
   });
 })();

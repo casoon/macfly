@@ -8,12 +8,14 @@ use macfly_core::model::{
 };
 use macfly_core::plan::PlanOperation;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::jxa::run_jxa;
 
 const SCRIPT_OVERVIEW: &str = include_str!("../scripts/mail_overview.js");
 const SCRIPT_LIST: &str = include_str!("../scripts/mail_list.js");
 const SCRIPT_READ: &str = include_str!("../scripts/mail_read.js");
+const SCRIPT_ATTACHMENTS: &str = include_str!("../scripts/mail_attachments.js");
 const SCRIPT_MUTATE: &str = include_str!("../scripts/mail_mutate.js");
 
 pub struct MailAdapter {
@@ -97,6 +99,106 @@ struct RawMailReadResponse {
 struct RawMutateResponse {
     ok: bool,
     detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentInfo {
+    pub name: String,
+    pub size_bytes: u64,
+    pub mime_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MailWithAttachments {
+    pub local_id: String,
+    pub account: String,
+    pub mailbox: String,
+    pub subject: String,
+    pub sender: String,
+    pub date_received: Option<String>,
+    pub attachments: Vec<AttachmentInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawAttachmentsResponse {
+    messages: Vec<MailWithAttachments>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSaveResponse {
+    ok: bool,
+    detail: String,
+    #[serde(default)]
+    saved: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct AttachmentQuery {
+    pub account: Option<String>,
+    pub mailbox: Option<String>,
+    pub from: Option<String>,
+    /// ISO-Datum; nur Mails ab diesem Zeitpunkt.
+    pub since: Option<String>,
+    pub ext: Vec<String>,
+    pub limit: usize,
+    pub scan_limit: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SenderStat {
+    pub sender: String,
+    pub count: usize,
+    pub unread: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailAuditReport {
+    pub schema_version: String,
+    pub account: Option<String>,
+    pub mailbox: String,
+    pub scanned: usize,
+    pub unread: usize,
+    pub flagged: usize,
+    pub older_than_days: u64,
+    /// Absender mit den meisten Mails.
+    pub top_senders: Vec<SenderStat>,
+    /// Viele Mails, überwiegend ungelesen: typische Newsletter und Benachrichtigungen.
+    pub newsletter_candidates: Vec<SenderStat>,
+    /// Ungelesene Mails, die älter sind als `older_than_days`, älteste zuerst.
+    pub old_unread: Vec<MailMessageSummary>,
+}
+
+/// Tage seit 1970-01-01 für ein Datum (proleptisch gregorianisch).
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Alter in ganzen Tagen für ein ISO-Datum (`YYYY-MM-DD…`) gegenüber `today_days`.
+pub(crate) fn age_days(iso: &str, today_days: i64) -> Option<u64> {
+    let y = iso.get(0..4)?.parse().ok()?;
+    let m = iso.get(5..7)?.parse().ok()?;
+    let d = iso.get(8..10)?.parse().ok()?;
+    u64::try_from(today_days - days_from_civil(y, m, d)).ok()
+}
+
+/// Sekunden seit 1970 für `YYYY-MM-DDTHH:MM:SS…Z` (UTC).
+pub(crate) fn iso_epoch(iso: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
+    let days = days_from_civil(n(0..4)?, n(5..7)?, n(8..10)?);
+    Some(days * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19).unwrap_or(0))
+}
+
+pub(crate) fn today_days() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    (secs / 86_400) as i64
 }
 
 fn stable_mail_id(account: &str, rfc_id: Option<&str>, local_id: &str) -> String {
@@ -223,6 +325,128 @@ impl MailAdapter {
             returned,
             messages,
         })
+    }
+
+    /// Lesender Überblick über ein Postfach: Absender nach Volumen, Newsletter-Kandidaten, alte ungelesene Mails.
+    pub fn audit(
+        &self,
+        profile_name: &str,
+        profile: &ProfileConfig,
+        account: Option<&str>,
+        mailbox: &str,
+        older_than_days: u64,
+        scan_limit: usize,
+    ) -> Result<MailAuditReport, MacflyError> {
+        // Pro Mail mehrere Apple Events: auf großen Postfächern darf das länger dauern.
+        let list = MailAdapter::new(self.timeout_secs.max(240)).list(
+            profile_name,
+            profile,
+            &ListMailQuery {
+                account: account.map(str::to_string),
+                mailbox: Some(mailbox.to_string()),
+                unread_only: false,
+                query: None,
+                limit: scan_limit,
+                scan_limit,
+            },
+        )?;
+        let today = today_days();
+        let mut by_sender: HashMap<String, (usize, usize)> = HashMap::new();
+        let mut old_unread = Vec::new();
+        let (mut unread, mut flagged) = (0, 0);
+        for m in &list.messages {
+            let e = by_sender.entry(m.sender.clone()).or_default();
+            e.0 += 1;
+            if !m.read {
+                e.1 += 1;
+                unread += 1;
+                if m.date_received
+                    .as_deref()
+                    .and_then(|d| age_days(d, today))
+                    .is_some_and(|a| a >= older_than_days)
+                {
+                    old_unread.push(m.clone());
+                }
+            }
+            if m.flagged {
+                flagged += 1;
+            }
+        }
+        old_unread.sort_by(|a, b| a.date_received.cmp(&b.date_received));
+        old_unread.truncate(50);
+        let mut stats: Vec<SenderStat> = by_sender
+            .into_iter()
+            .map(|(sender, (count, unread))| SenderStat {
+                sender,
+                count,
+                unread,
+            })
+            .collect();
+        stats.sort_by(|a, b| b.count.cmp(&a.count).then(a.sender.cmp(&b.sender)));
+        let newsletter_candidates = stats
+            .iter()
+            .filter(|s| s.count >= 5 && s.unread * 2 >= s.count)
+            .take(15)
+            .map(|s| SenderStat {
+                sender: s.sender.clone(),
+                count: s.count,
+                unread: s.unread,
+            })
+            .collect();
+        stats.truncate(15);
+        Ok(MailAuditReport {
+            schema_version: "1.0".to_string(),
+            account: account.map(str::to_string),
+            mailbox: mailbox.to_string(),
+            scanned: list.messages.len(),
+            unread,
+            flagged,
+            older_than_days,
+            top_senders: stats,
+            newsletter_candidates,
+            old_unread,
+        })
+    }
+
+    /// Mails mit Anhängen (nur Metadaten, der Inhalt wird nicht gelesen).
+    pub fn attachments(
+        &self,
+        profile_name: &str,
+        profile: &ProfileConfig,
+        q: &AttachmentQuery,
+    ) -> Result<Vec<MailWithAttachments>, MacflyError> {
+        if let Some(acc) = &q.account
+            && !profile.mail.is_account_allowed(acc)
+        {
+            return Err(MacflyError::ScopeDenied(format!(
+                "Mail-Account '{acc}' ist im Profil '{profile_name}' nicht freigegeben"
+            )));
+        }
+        if let Some(mb) = &q.mailbox
+            && !profile.mail.is_mailbox_allowed(mb)
+        {
+            return Err(MacflyError::ScopeDenied(format!(
+                "Postfach '{mb}' ist im Profil '{profile_name}' gesperrt"
+            )));
+        }
+        let payload = serde_json::json!({
+            "account": q.account,
+            "mailbox": q.mailbox.as_deref().unwrap_or("INBOX"),
+            "from": q.from,
+            "since": q.since,
+            "ext": q.ext,
+            "allow_accounts": profile.mail.allow_accounts,
+            "deny_mailboxes": profile.mail.deny_mailboxes,
+            "limit": if q.limit == 0 { 50 } else { q.limit },
+            "scan_limit": if q.scan_limit == 0 { 200 } else { q.scan_limit },
+        });
+        let raw: RawAttachmentsResponse = run_jxa(
+            "Apple Mail",
+            SCRIPT_ATTACHMENTS,
+            &payload,
+            self.timeout_secs.max(120),
+        )?;
+        Ok(raw.messages)
     }
 
     pub fn read(
@@ -363,6 +587,67 @@ impl MailAdapter {
                 "from_mailbox": from_mailbox,
                 "to_mailbox": to_mailbox,
             }),
+            PlanOperation::MailFlag {
+                account,
+                mailbox,
+                local_ids,
+                flagged,
+            } => serde_json::json!({
+                "action": "mail_flag",
+                "account": account,
+                "mailbox": mailbox,
+                "local_ids": local_ids,
+                "flagged": flagged,
+            }),
+            PlanOperation::MailMoveBatch {
+                account,
+                from_mailbox,
+                to_mailbox,
+                local_ids,
+            } => serde_json::json!({
+                "action": "mail_move_batch",
+                "account": account,
+                "from_mailbox": from_mailbox,
+                "to_mailbox": to_mailbox,
+                "local_ids": local_ids,
+            }),
+            PlanOperation::MailSaveAttachments {
+                account,
+                mailbox,
+                local_ids,
+                destination,
+                ext,
+            } => {
+                let dest = profile.export.check_destination(destination)?;
+                let res: RawSaveResponse = run_jxa(
+                    "Apple Mail",
+                    SCRIPT_MUTATE,
+                    &serde_json::json!({
+                        "action": "mail_save_attachments",
+                        "account": account,
+                        "mailbox": mailbox,
+                        "local_ids": local_ids,
+                        "destination": dest.display().to_string(),
+                        "ext": ext,
+                    }),
+                    self.timeout_secs.max(120),
+                )?;
+                if !res.ok {
+                    return Err(MacflyError::ScriptError(res.detail));
+                }
+                // SHA-256 der gespeicherten Dateien in die Ausführungsmeldung (Audit-Journal).
+                let sums: Vec<String> = res
+                    .saved
+                    .iter()
+                    .filter_map(|p| {
+                        let bytes = std::fs::read(p).ok()?;
+                        let digest = <sha2::Sha256 as sha2::Digest>::digest(&bytes);
+                        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                        Some(format!("{p} sha256:{}", &hex[..16]))
+                    })
+                    .collect();
+                return Ok(format!("{}\n{}", res.detail, sums.join("\n")));
+            }
             _ => {
                 return Err(MacflyError::PlanError(
                     "Operation gehört nicht zum Mail-Adapter".to_string(),
@@ -382,6 +667,18 @@ impl MailAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_helpers_agree_with_known_values() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+        assert_eq!(iso_epoch("1970-01-02T00:01:01.000Z"), Some(86_400 + 61));
+        assert_eq!(
+            age_days("2026-11-20T10:00:00Z", days_from_civil(2026, 11, 27)),
+            Some(7)
+        );
+        assert_eq!(age_days("kaputt", 0), None);
+    }
 
     /// `whose` filters make Apple Mail scan a whole mailbox per call (minutes on
     /// mailboxes with tens of thousands of messages); mail scripts address

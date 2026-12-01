@@ -204,8 +204,12 @@ pub struct CalendarEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReminderItem {
+    #[serde(default)]
+    pub id: String,
     pub list: String,
     pub title: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
     pub due_at: Option<String>,
     pub overdue: bool,
     pub priority: u8,
