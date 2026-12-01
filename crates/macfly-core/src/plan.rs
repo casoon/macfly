@@ -104,6 +104,13 @@ pub enum PlanOperation {
         /// Persistente Track-IDs aus `macfly music tracks`.
         track_ids: Vec<String>,
     },
+    /// Verschiebt Dateien oder Ordner in den Papierkorb (Finder, mit „Zurücklegen“); nichts wird gelöscht.
+    FilesTrash {
+        paths: Vec<String>,
+        /// Nur für die Vorschau, z. B. „Downloads älter als 90 Tage“.
+        #[serde(default)]
+        label: Option<String>,
+    },
     /// Exportiert Fotos/Videos aus Apple Photos als neue Dateien (nie überschreibend).
     PhotosExport {
         media_ids: Vec<String>,
@@ -269,6 +276,7 @@ pub const ACTION_RISKS: &[(&str, RiskLevel)] = &[
     ("notes_move_folder_contents", RiskLevel::Medium),
     ("notes_delete_empty_folder", RiskLevel::Medium),
     ("mail_move", RiskLevel::Medium),
+    ("files_trash", RiskLevel::High),
     ("shortcuts_run", RiskLevel::High),
 ];
 
@@ -321,13 +329,15 @@ impl PlanOperation {
             | Self::PhotosExport { .. } => RiskLevel::Medium,
             // Kurzbefehle können beliebige Nebenwirkungen in macOS/externen Diensten auslösen.
             Self::ShortcutsRun { .. } => RiskLevel::High,
+            // Entfernt Nutzerdateien vom Ort, auch wenn der Papierkorb sie zurückgibt.
+            Self::FilesTrash { .. } => RiskLevel::High,
         }
     }
 
     pub fn reversibility(&self) -> Reversibility {
         match self {
             Self::ShortcutsRun { .. } => Reversibility::Irreversible,
-            Self::NotesAppend { .. } => Reversibility::BestEffort,
+            Self::NotesAppend { .. } | Self::FilesTrash { .. } => Reversibility::BestEffort,
             _ => Reversibility::Reversible,
         }
     }
@@ -429,6 +439,15 @@ impl PlanOperation {
             } => {
                 lines.push(format!("    Playlist: {playlist}"));
                 lines.push(format!("    Titel:    {}", track_ids.len()));
+            }
+            Self::FilesTrash { paths, label } => {
+                if let Some(l) = label {
+                    lines.push(format!("    Quelle:      {l}"));
+                }
+                lines.push(format!("    Anzahl:      {}", paths.len()));
+                for path in paths {
+                    lines.push(format!("    → Papierkorb: {path}"));
+                }
             }
             Self::PhotosExport {
                 media_ids,
@@ -564,6 +583,9 @@ impl PlanOperation {
                 "[music.playlist_add] {} Titel → Playlist '{playlist}'",
                 track_ids.len()
             ),
+            Self::FilesTrash { paths, .. } => {
+                format!("[files.trash] {} Objekt(e) → Papierkorb", paths.len())
+            }
             Self::PhotosExport {
                 media_ids,
                 destination,
@@ -728,6 +750,16 @@ impl PlanOperation {
                         "music.playlist_add benötigt Playlist-Namen und mindestens eine Track-ID"
                             .to_string(),
                     ));
+                }
+            }
+            Self::FilesTrash { paths, .. } => {
+                if paths.is_empty() {
+                    return Err(MacflyError::PlanError(
+                        "files.trash benötigt mindestens einen Pfad".to_string(),
+                    ));
+                }
+                for path in paths {
+                    profile.hygiene.check_path(path)?;
                 }
             }
             Self::PhotosExport {
@@ -1211,6 +1243,10 @@ mod tests {
                 originals: true,
                 sidecar: SidecarFormat::None,
                 convert: None,
+                label: None,
+            },
+            PlanOperation::FilesTrash {
+                paths: vec!["~/Downloads/a.zip".to_string()],
                 label: None,
             },
         ];

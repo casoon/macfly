@@ -97,6 +97,83 @@ pub struct ProfileConfig {
     pub dlp: DlpConfig,
     #[serde(default)]
     pub export: ExportScopeConfig,
+    #[serde(default)]
+    pub hygiene: HygieneScopeConfig,
+}
+
+/// Wo `hygiene` aufräumen darf (Audit und Papierkorb-Pläne).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HygieneScopeConfig {
+    /// Erlaubte Ordner; es darf nur Inhalt darunter in den Papierkorb, nie der Ordner selbst.
+    #[serde(default = "default_hygiene_dirs")]
+    pub allow_dirs: Vec<String>,
+}
+
+fn default_hygiene_dirs() -> Vec<String> {
+    vec!["~/Downloads".to_string(), "~/Desktop".to_string()]
+}
+
+impl Default for HygieneScopeConfig {
+    fn default() -> Self {
+        Self {
+            allow_dirs: default_hygiene_dirs(),
+        }
+    }
+}
+
+impl HygieneScopeConfig {
+    /// Erlaubte Ordner mit aufgelöstem `~`.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        let home = dirs::home_dir();
+        self.allow_dirs
+            .iter()
+            .filter_map(|a| match a.strip_prefix("~/") {
+                Some(rest) => home.as_ref().map(|h| h.join(rest)),
+                None => Some(PathBuf::from(a)),
+            })
+            .collect()
+    }
+
+    /// Prüft einen Pfad lexikalisch: absolut (oder `~/`), kein `..`, echt unterhalb eines erlaubten Ordners.
+    pub fn check_path(&self, raw: &str) -> Result<PathBuf, MacflyError> {
+        let home = dirs::home_dir();
+        self.check_path_in(raw, home.as_deref())
+    }
+
+    fn check_path_in(&self, raw: &str, home: Option<&Path>) -> Result<PathBuf, MacflyError> {
+        let deny = |detail: String| Err(MacflyError::ScopeDenied(detail));
+        let raw = raw.trim();
+        let path = if let Some(rest) = raw.strip_prefix("~/") {
+            match home {
+                Some(h) => h.join(rest),
+                None => return deny("Home-Ordner nicht ermittelbar".to_string()),
+            }
+        } else {
+            PathBuf::from(raw)
+        };
+        if !path.is_absolute() {
+            return deny(format!("Pfad '{raw}' muss absolut sein"));
+        }
+        if path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return deny(format!("Pfad '{raw}' darf kein '..' enthalten"));
+        }
+        let inside = self.allow_dirs.iter().any(|a| {
+            let base = match a.strip_prefix("~/") {
+                Some(rest) => home.map(|h| h.join(rest)),
+                None => Some(PathBuf::from(a)),
+            };
+            base.is_some_and(|b| path.starts_with(&b) && path != b)
+        });
+        if !inside {
+            return deny(format!(
+                "Pfad '{raw}' liegt nicht unterhalb von `hygiene.allow_dirs`"
+            ));
+        }
+        Ok(path)
+    }
 }
 
 /// Wohin Pläne Dateien schreiben dürfen (Foto-Export, später Mail-Anhänge).
@@ -203,6 +280,7 @@ impl Default for ProfileConfig {
             shortcuts: ShortcutsScopeConfig::default(),
             dlp: DlpConfig::default(),
             export: ExportScopeConfig::default(),
+            hygiene: HygieneScopeConfig::default(),
         }
     }
 }
@@ -493,6 +571,21 @@ mod export_scope_tests {
                 .check_destination_in("~/Pictures/../Library/x", Some(&h))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn hygiene_allows_only_below_roots() {
+        let scope = HygieneScopeConfig::default();
+        let h = home();
+        assert!(scope.check_path_in("~/Downloads/old.zip", Some(&h)).is_ok());
+        assert!(scope.check_path_in("~/Downloads", Some(&h)).is_err());
+        assert!(scope.check_path_in("~/Documents/x", Some(&h)).is_err());
+        assert!(
+            scope
+                .check_path_in("~/Downloads/../Documents/x", Some(&h))
+                .is_err()
+        );
+        assert!(scope.check_path_in("Downloads/x", Some(&h)).is_err());
     }
 
     #[test]

@@ -317,6 +317,31 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
             },
             Vec::new(),
         ),
+        PlanOperation::FilesTrash { paths, label } => {
+            let count = paths.len();
+            let from = label
+                .as_ref()
+                .map(|l| format!(" ({l})"))
+                .unwrap_or_default();
+            let title = match lang {
+                Lang::De if count == 1 => format!("1 Objekt in den Papierkorb legen{from}"),
+                Lang::De => format!("{count} Objekte in den Papierkorb legen{from}"),
+                Lang::En if count == 1 => format!("Move 1 item to the Trash{from}"),
+                Lang::En => format!("Move {count} items to the Trash{from}"),
+            };
+            let mut notes: Vec<String> = paths.iter().take(15).cloned().collect();
+            if count > 15 {
+                notes.push(match lang {
+                    Lang::De => format!("… und {} weitere", count - 15),
+                    Lang::En => format!("… and {} more", count - 15),
+                });
+            }
+            notes.push(lang.t(
+                "Nichts wird gelöscht: im Finder lässt sich alles über „Zurücklegen“ wiederherstellen.",
+                "Nothing is deleted: everything can be restored in Finder via Put Back.",
+            ));
+            (title, notes)
+        }
         PlanOperation::PhotosExport {
             media_ids,
             destination,

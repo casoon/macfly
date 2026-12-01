@@ -10,6 +10,7 @@ use macfly_core::plan::{
 use serde::Serialize;
 
 use crate::calendar::RemindersAdapter;
+use crate::hygiene::HygieneAdapter;
 use crate::mail::MailAdapter;
 use crate::music::MusicAdapter;
 use crate::notes::NotesAdapter;
@@ -92,6 +93,7 @@ pub fn apply_approved_plan(
     let reminders = RemindersAdapter::new(timeout_secs);
     let photos = PhotosAdapter::new(timeout_secs);
     let music = MusicAdapter::new(timeout_secs);
+    let hygiene = HygieneAdapter::new(timeout_secs);
 
     let total_ops = plan.operations.len();
     let mut skipped_count = 0usize;
@@ -123,6 +125,7 @@ pub fn apply_approved_plan(
             PlanOperation::RemindersCreate { .. } => reminders.execute_operation(op),
             PlanOperation::MusicPlaylistAdd { .. } => music.execute_operation(op),
             PlanOperation::PhotosExport { .. } => photos.execute_operation(profile, op),
+            PlanOperation::FilesTrash { .. } => hygiene.execute_operation(profile, op),
         };
 
         match outcome {
