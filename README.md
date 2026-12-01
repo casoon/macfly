@@ -114,6 +114,10 @@ macfly music playlists
 macfly music stats --top 10 --csv ./music.csv
 macfly music add --playlist "Rediscovered" <track-id> <track-id>
 
+# Broker: agents run commands without macOS rights of their own
+macfly --profile mcp broker serve        # you, in a terminal with the rights
+MACFLY_BROKER=1 macfly --format agent notes list   # the agent
+
 # Workspace hygiene: audit, then clean up through the Trash (plan + approval)
 macfly hygiene audit
 macfly hygiene trash ~/Downloads/old.dmg

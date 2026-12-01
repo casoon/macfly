@@ -1,3 +1,4 @@
+mod broker;
 mod mcp;
 mod ui;
 
@@ -68,6 +69,10 @@ struct Cli {
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 
+    /// Befehl über den laufenden Broker ausführen (`macfly broker serve`; auch via MACFLY_BROKER)
+    #[arg(long, global = true)]
+    broker: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -129,6 +134,11 @@ enum Commands {
     Music {
         #[command(subcommand)]
         action: MusicAction,
+    },
+    /// Broker: Befehle für Agenten über einen privaten Socket ausführen, ohne dass der Agent macOS-Rechte braucht
+    Broker {
+        #[command(subcommand)]
+        action: BrokerAction,
     },
     /// Workspace-Hygiene: Downloads, Schreibtisch und Build-Artefakte prüfen, Aufräumen nur per Papierkorb-Plan
     Hygiene {
@@ -383,6 +393,16 @@ enum RemindersAction {
         input: PathBuf,
         #[arg(long)]
         list: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum BrokerAction {
+    /// Broker starten (in einem Terminal mit Automation-Rechten); Profil und Config legt der Broker fest
+    Serve {
+        /// Socket-Pfad (Standard: im Datenordner, Rechte 0600)
+        #[arg(long)]
+        socket: Option<PathBuf>,
     },
 }
 
@@ -774,7 +794,38 @@ struct DoctorReport {
     hints: Vec<String>,
 }
 
+/// Leitet den Aufruf an den Broker weiter, wenn `--broker` oder `MACFLY_BROKER` gesetzt ist.
+fn forward_to_broker() -> Option<ExitCode> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("broker") {
+        return None;
+    }
+    let socket = broker::client_socket(&args)?;
+    let args: Vec<String> = args.into_iter().filter(|a| a != "--broker").collect();
+    let stdin = if !args.iter().any(|a| a == "--stdin") || io::stdin().is_terminal() {
+        None
+    } else {
+        let mut buf = String::new();
+        let _ = io::stdin().read_to_string(&mut buf);
+        Some(buf)
+    };
+    Some(match broker::request(&socket, args, stdin) {
+        Ok(resp) => {
+            print!("{}", resp.stdout);
+            eprint!("{}", resp.stderr);
+            ExitCode::from(u8::try_from(resp.exit_code).unwrap_or(1))
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
 fn main() -> ExitCode {
+    if let Some(code) = forward_to_broker() {
+        return code;
+    }
     let cli = Cli::parse();
     if let Ok((cfg, _, _)) = Config::load_or_default(cli.config.as_deref()) {
         Lang::set_configured(cfg.language);
@@ -806,6 +857,13 @@ fn run(cli: &Cli) -> Result<(), MacflyError> {
         Commands::Music { action } => handle_music(cli, action),
         Commands::Index { action } => handle_index(cli, action),
         Commands::Hygiene { action } => handle_hygiene(cli, action),
+        Commands::Broker { action } => match action {
+            BrokerAction::Serve { socket } => broker::serve(
+                &socket.clone().unwrap_or_else(broker::default_socket),
+                cli.profile.as_deref(),
+                cli.config.as_deref(),
+            ),
+        },
         Commands::Shortcuts { action } => handle_shortcuts(cli, action),
         Commands::Contacts { action } => handle_contacts(cli, action),
         Commands::Safari { action } => handle_safari(cli, action),
