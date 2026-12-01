@@ -143,7 +143,8 @@ macfly reminders export --output ./todo.md
 macfly reminders import ./tasks.md --list "Inbox"`,
     limits: [
       'Reminders are never deleted.',
-      'Each reference carries its title, and the plan stops for an item whose title has changed since the audit.',
+      'Each reference carries its title, and the plan skips an item whose title has changed since the audit.',
+      'A reminder gets a new ID when it moves to another list, so run the audit again before planning further changes to it.',
     ],
     docs: [
       { label: 'Plans & workflows', href: '../../docs/guide/plans-and-workflows/' },

@@ -231,7 +231,7 @@ authentication dialog and accepts any of the three; the plan is recorded as
 ```
 
 > Reminders are referenced by ID and title; an item whose title changed since the audit
-> is skipped and reported. Reminders are never deleted. `calendar_create_event` has no
+> is skipped and reported. A reminder gets a new ID when it moves to another list. Reminders are never deleted. `calendar_create_event` has no
 > attendees, so no invitations are sent. Times are local, `YYYY-MM-DDTHH:MM`.
 
 ### Apple Photos import
