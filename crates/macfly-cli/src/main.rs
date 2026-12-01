@@ -13,6 +13,7 @@ use macfly_adapters::context::{
     build_daily_brief, build_meeting_prep, build_person_context, build_weekly_review,
 };
 use macfly_adapters::executor::apply_approved_plan;
+use macfly_adapters::index::SearchIndex;
 use macfly_adapters::mail::{ListMailQuery, MailAdapter};
 use macfly_adapters::music::MusicAdapter;
 use macfly_adapters::notes::{ListNotesQuery, NotesAdapter};
@@ -127,6 +128,11 @@ enum Commands {
     Music {
         #[command(subcommand)]
         action: MusicAction,
+    },
+    /// Lokaler Volltextindex (SQLite FTS5) über Notizen und Mails
+    Index {
+        #[command(subcommand)]
+        action: IndexAction,
     },
     /// Apple Shortcuts (Kurzbefehle) einsehen (Ausführung nur über allowlist-geprüften Plan)
     Shortcuts {
@@ -372,6 +378,39 @@ enum RemindersAction {
         #[arg(long)]
         list: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum IndexAction {
+    /// Index aktualisieren (geänderte Notizen und neue Mails; ohne Auswahl beides)
+    Update {
+        /// Nur Notizen
+        #[arg(long)]
+        notes: bool,
+        /// Nur Mails
+        #[arg(long)]
+        mail: bool,
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long, default_value = "INBOX")]
+        mailbox: String,
+        /// Wie viele der neuesten Mails des Postfachs berücksichtigt werden
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
+    /// Im Index suchen (Wörter müssen alle vorkommen, Präfixe genügen)
+    Search {
+        query: String,
+        /// `notes` oder `mail`
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Größe und Inhalt des Index anzeigen
+    Status,
+    /// Index leeren
+    Clear,
 }
 
 #[derive(Subcommand)]
@@ -734,6 +773,7 @@ fn run(cli: &Cli) -> Result<(), MacflyError> {
         Commands::Calendar { action } => handle_calendar(cli, action),
         Commands::Reminders { action } => handle_reminders(cli, action),
         Commands::Music { action } => handle_music(cli, action),
+        Commands::Index { action } => handle_index(cli, action),
         Commands::Shortcuts { action } => handle_shortcuts(cli, action),
         Commands::Contacts { action } => handle_contacts(cli, action),
         Commands::Safari { action } => handle_safari(cli, action),
@@ -1848,6 +1888,115 @@ fn handle_reminders(cli: &Cli, action: &RemindersAction) -> Result<(), MacflyErr
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
             emit_plan(cli, &plan)?;
+            Ok(())
+        }
+    }
+}
+
+fn handle_index(cli: &Cli, action: &IndexAction) -> Result<(), MacflyError> {
+    let (cfg, _, _) = Config::load_or_default(cli.config.as_deref())?;
+    let (profile_name, profile) = cfg.profile(cli.profile.as_deref())?;
+    let path = data_dir().join("index.sqlite");
+    let mut index = SearchIndex::open(&path)?;
+    let pretty = matches!(cli.format, OutputFormat::Pretty);
+    match action {
+        IndexAction::Update {
+            notes,
+            mail,
+            account,
+            mailbox,
+            limit,
+        } => {
+            let both = !*notes && !*mail;
+            let mut reports = Vec::new();
+            let progress = |label: &'static str| {
+                move |done: usize, total: usize| {
+                    if pretty {
+                        eprint!("\r{label}: {done}/{total}");
+                        if done == total {
+                            eprintln!();
+                        }
+                    }
+                }
+            };
+            if both || *notes {
+                let adapter = NotesAdapter::new(cfg.script_timeout_secs);
+                reports.push(index.update_notes(
+                    &adapter,
+                    profile_name,
+                    profile,
+                    progress("notes"),
+                )?);
+            }
+            if both || *mail {
+                let adapter = MailAdapter::new(cfg.script_timeout_secs);
+                reports.push(index.update_mail(
+                    &adapter,
+                    profile_name,
+                    profile,
+                    &ListMailQuery {
+                        account: account.clone(),
+                        mailbox: Some(mailbox.clone()),
+                        unread_only: false,
+                        query: None,
+                        limit: *limit,
+                        scan_limit: *limit,
+                    },
+                    progress("mail"),
+                )?);
+            }
+            if pretty {
+                for r in &reports {
+                    println!(
+                        "{}: {} neu/geändert, {} unverändert, {} entfernt, {} übersprungen",
+                        r.source, r.added, r.unchanged, r.removed, r.skipped
+                    );
+                }
+                Ok(())
+            } else {
+                emit_json(cli.format, &reports)
+            }
+        }
+        IndexAction::Search {
+            query,
+            source,
+            limit,
+        } => {
+            let hits = index.search(query, source.as_deref(), *limit)?;
+            if pretty {
+                if hits.is_empty() {
+                    println!("Keine Treffer.");
+                }
+                for h in &hits {
+                    println!("[{}] {}  ({})", h.source, h.title, h.container);
+                    println!("    {}", h.snippet);
+                    println!("    {}", h.id);
+                }
+                Ok(())
+            } else {
+                emit_json(cli.format, &hits)
+            }
+        }
+        IndexAction::Status => {
+            let st = index.status(&path)?;
+            if pretty {
+                println!("Datei:     {} ({} Bytes)", st.path, st.size_bytes);
+                println!("Notizen:   {}", st.notes);
+                println!("Mails:     {}", st.mail);
+                println!(
+                    "Stand:     {}",
+                    st.last_updated.as_deref().unwrap_or("(leer)")
+                );
+                Ok(())
+            } else {
+                emit_json(cli.format, &st)
+            }
+        }
+        IndexAction::Clear => {
+            index.clear()?;
+            if pretty {
+                println!("Index geleert.");
+            }
             Ok(())
         }
     }

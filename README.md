@@ -114,6 +114,10 @@ macfly music playlists
 macfly music stats --top 10 --csv ./music.csv
 macfly music add --playlist "Rediscovered" <track-id> <track-id>
 
+# Local full-text search over notes and mail
+macfly index update
+macfly index search "invoice 2026"
+
 # Multi-app context packs & Typst / PDF dossiers
 macfly context daily-brief --format agent
 macfly context person "Acme"

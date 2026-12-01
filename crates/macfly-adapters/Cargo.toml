@@ -16,3 +16,4 @@ description = "Safe stdin-only JXA/AppleScript adapters for macOS apps (Notes, M
 macfly-core = { version = "0.8.0", path = "../macfly-core" }
 serde.workspace = true
 serde_json.workspace = true
+rusqlite.workspace = true

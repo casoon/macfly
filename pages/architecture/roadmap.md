@@ -37,6 +37,11 @@ order: 3
 - **Apple Music:** playlists and tracks, listening statistics from the play
   counters (`music stats`, CSV/JSON), and playlists built via plan
   (`music_playlist_add`)
+- **Local full-text index (`macfly index`):** SQLite FTS5 over notes and mail,
+  filled through the adapters (profile scopes and DLP redaction apply), updated
+  incrementally, no access to private Apple databases
+- **Touch ID / system approval:** `approval: touch_id` or `system` in a profile
+  replaces the typed confirmation code
 - **Apple Shortcuts (`macfly shortcuts`):** allowlist-gated bridge to macOS
   `shortcuts list` / `shortcuts run` (`RiskLevel::High`, `Irreversible`)
 - **Terminal presentation with `runemark`:** semantic verdicts, reports,
@@ -57,10 +62,9 @@ order: 3
 - **Privilege Separation (`macfly-broker`):** Separate signed local macOS
   helper holding the TCC permissions over a restricted Unix socket, so AI
   agents can run with zero macOS Automation rights
-- **Out-of-Band Touch ID approval (`LAContext`):** Native macOS approval sheet
-  bound to the canonical SHA-256 plan hash for high-risk plans
+- **Plan-hash-bound approval:** Touch ID approval exists (`approval` in the
+  profile); binding it cryptographically to the canonical SHA-256 plan hash
+  needs the broker below
 - **Focused Workspace Hygiene:** Deliberate, non-bloated audit & plan workflows
   for Downloads, Desktop, browser tabs, and stale build artifacts (always via
   macOS Trash, never blind `rm -rf`)
-- **Local SQLite FTS5 cache:** Incremental indexing for instant full-text search
-  across 10,000+ email archives without touching private Apple databases by default

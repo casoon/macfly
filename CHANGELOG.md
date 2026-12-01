@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **CLI:** `macfly index update | search | status | clear` keeps a local full-text index (SQLite FTS5) of notes and mail, so searching bodies is instant. Profile scopes and DLP redaction apply; only redacted text is stored. Details: [Full-text index](https://casoon.github.io/macfly/docs/guide/search-index/).
+
 ## [0.8.0] - 2026-12-01
 
 ### Added
