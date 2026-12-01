@@ -37,6 +37,9 @@ order: 3
 - **Apple Music:** playlists and tracks, listening statistics from the play
   counters (`music stats`, CSV/JSON), and playlists built via plan
   (`music_playlist_add`)
+- **Broker (`macfly broker serve`):** one process with the Automation rights
+  serves allowed CLI commands on a private socket, so agents need none; no
+  approvals, config or schedules, profile fixed by the broker
 - **Workspace hygiene (`macfly hygiene`):** read-only audit of Downloads,
   Desktop and build artifacts, cleanup only as an approved plan that moves
   items to the Trash (`files_trash`), limited by `hygiene.allow_dirs`
@@ -62,9 +65,8 @@ order: 3
 
 ## Next Milestones
 
-- **Privilege Separation (`macfly-broker`):** Separate signed local macOS
-  helper holding the TCC permissions over a restricted Unix socket, so AI
-  agents can run with zero macOS Automation rights
+- **Broker for the MCP server:** `macfly mcp` still needs the macOS rights
+  itself; forwarding it through the broker is next
 - **Plan-hash-bound approval:** Touch ID approval exists (`approval` in the
   profile); binding it cryptographically to the canonical SHA-256 plan hash
-  needs the broker
+  needs a separately signed helper

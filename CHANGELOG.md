@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **CLI:** `macfly broker serve` runs one process with the macOS Automation rights on a private socket; clients use `--broker` or `MACFLY_BROKER` so agents need no rights of their own. Approvals, config and schedules never go through it. Details: [Broker](https://casoon.github.io/macfly/docs/guide/broker/).
 - **CLI:** `macfly hygiene audit` lists old and large items and build artifacts in Downloads, Desktop and other allowed folders; `macfly hygiene trash` plans moving items to the Trash. Details: [Workspace hygiene](https://casoon.github.io/macfly/docs/guide/hygiene/).
 - **Plans:** `files_trash` moves items below `hygiene.allow_dirs` to the Trash through Finder; it is high risk and always needs approval.
 
