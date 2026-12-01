@@ -32,12 +32,12 @@ const capabilityColumns = [
 ] as const;
 const capabilities: { app: string; note: string; cells: Record<(typeof capabilityColumns)[number]['key'], Cell> }[] = [
   { app: 'Notes', note: 'Folders, audit, Fidelity Guard', cells: { read: 'search · audit', export: true, import: '.md .html .json .csv', change: 'create · append · move · folders', auto: 'new notes & folders' } },
-  { app: 'Mail', note: 'Every account in Apple Mail', cells: { read: 'DLP-redacted', export: true, import: false, change: 'drafts · mark read · move', auto: 'drafts & mark read' } },
+  { app: 'Mail', note: 'Every account in Apple Mail', cells: { read: 'audit · attachments · DLP-redacted', export: true, import: false, change: 'drafts · flag · move · save attachments', auto: 'drafts · flags · mark read' } },
   { app: 'Contacts', note: 'Batched search', cells: { read: 'search · audit', export: true, import: false, change: false, auto: false } },
-  { app: 'Calendar', note: 'Upcoming events', cells: { read: 'next N days', export: true, import: false, change: false, auto: false } },
-  { app: 'Reminders', note: 'Lists & due dates', cells: { read: 'open · overdue', export: true, import: '.md .json .csv', change: 'create', auto: 'new reminders' } },
+  { app: 'Calendar', note: 'Upcoming events', cells: { read: 'next N days · conflicts', export: true, import: false, change: 'create events (no invitations)', auto: 'new events' } },
+  { app: 'Reminders', note: 'Lists & due dates', cells: { read: 'open · overdue · audit', export: true, import: '.md .json .csv', change: 'create · complete · reschedule · move', auto: 'create · complete · reschedule' } },
   { app: 'Safari', note: 'Open tabs', cells: { read: 'open tabs', export: true, import: false, change: 'tabs → note', auto: 'tabs → note' } },
-  { app: 'Photos', note: 'Albums & metadata', cells: { read: 'albums · keywords · dates', export: 'files + XMP/JSON', import: false, change: 'export originals or JPEGs', auto: false } },
+  { app: 'Photos', note: 'Albums & metadata', cells: { read: 'albums · keywords · dates', export: 'files + XMP/JSON', import: 'folders → Photos', change: 'export · import', auto: false } },
   { app: 'Music', note: 'Library & play counters', cells: { read: 'playlists · listening stats', export: 'stats as CSV/JSON', import: false, change: 'create · fill playlists', auto: 'playlist additions' } },
   { app: 'Shortcuts', note: 'Allowlist only', cells: { read: 'list', export: false, import: false, change: 'run allowlisted', auto: false } },
 ];
@@ -188,9 +188,10 @@ macfly plan approve <plan-id>   # approves and applies`;
       }
     </div>
     <div class="prompt-links">
-      <Button href={url('demo/')} variant="secondary">
+      <Button href={url('cookbook/')} variant="secondary">
         Explore workflows, prompts &amp; configs
       </Button>
+      <Button href={url('demo/')} variant="quiet">What each app can do →</Button>
       <Button href={url('docs/guide/mcp-and-agents/')} variant="quiet">
         MCP &amp; AI agent guide →
       </Button>
@@ -220,7 +221,7 @@ macfly plan approve <plan-id>   # approves and applies`;
             capabilities.map((row) => (
               <tr>
                 <th scope="row">
-                  <span class="cap-app">{row.app}</span>
+                  <span class="cap-app"><a href={url(`apps/${row.app.toLowerCase()}/`)}>{row.app}</a></span>
                   <span class="cap-note">{row.note}</span>
                 </th>
                 {capabilityColumns.map((c) => {
@@ -408,7 +409,7 @@ macfly plan approve <plan-id>   # approves and applies`;
         ],
       },
     ]}
-    link={{ label: 'Explore real-world use cases & prompts', href: url('demo/') }}
+    link={{ label: 'See what MacFly does per app', href: url('demo/') }}
   />
 
   <!-- 6. Open Source & Getting Started -->
@@ -429,8 +430,8 @@ macfly plan approve <plan-id>   # approves and applies`;
 
   <CallToAction
     title="See what your AI can do across five real macOS workflows."
-    href={url('demo/')}
-    label="Explore Use Cases & Prompts"
+    href={url('cookbook/')}
+    label="Explore the Cookbook"
   />
 </Base>
 

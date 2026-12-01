@@ -19,9 +19,9 @@ fn extract_ts_const(source: &str, name: &str) -> String {
 }
 
 #[test]
-fn demo_astro_json_examples_match_rust_schemas() {
+fn cookbook_astro_json_examples_match_rust_schemas() {
     let demo_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../site/src/pages/demo.astro");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../site/src/pages/cookbook.astro");
     if !demo_path.exists() {
         // When packaged on crates.io, site/ is excluded from the crate tarball.
         return;

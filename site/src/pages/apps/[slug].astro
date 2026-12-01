@@ -1,0 +1,69 @@
+---
+import { CodeBlock, LinkRow } from '@casoon/pages-theme/components';
+import Page from '@casoon/pages-theme/layouts/Page.astro';
+import { url } from '@casoon/pages-theme/url';
+import { type AppEntry, apps } from '../../apps';
+
+export function getStaticPaths() {
+  return apps.map((app) => ({ params: { slug: app.slug }, props: { app } }));
+}
+
+const { app } = Astro.props as { app: AppEntry };
+const links = app.docs.map((d) => ({
+  label: d.label,
+  href: new URL(d.href, new URL(Astro.url.pathname, 'https://x.invalid')).pathname,
+}));
+---
+
+<Page
+  title={`MacFly for ${app.name}`}
+  description={app.summary}
+  crumbs={[{ label: 'Apps', href: url('demo/') }]}
+  width="wide"
+>
+  <h2>What it reads</h2>
+  <ul>
+    {app.reads.map((r) => <li>{r}</li>)}
+  </ul>
+
+  <h2>What it changes</h2>
+  {
+    app.plans.length === 0 ? (
+      <p>Nothing. This app is read-only in MacFly.</p>
+    ) : (
+      <>
+        <p>
+          Changes are always a plan: it is checked against your profile, shown to you in full, and
+          runs on its own only if your <a href={url('docs/guide/plans-and-workflows/#security-presets')}>
+          security preset</a> allows that risk level.
+        </p>
+        <table>
+          <thead>
+            <tr><th>Operation</th><th>Risk</th><th>What it does</th></tr>
+          </thead>
+          <tbody>
+            {app.plans.map((p) => (
+              <tr><td><code>{p.action}</code></td><td>{p.risk}</td><td>{p.text}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </>
+    )
+  }
+
+  <h2>Commands</h2>
+  <CodeBlock code={app.commands} lang="bash" />
+
+  <h2>Limits</h2>
+  <ul>
+    {app.limits.map((l) => <li set:html={l.replace(/`([^`]+)`/g, '<code>$1</code>')} />)}
+  </ul>
+
+  <h2>Read more</h2>
+  <LinkRow
+    links={[
+      ...links,
+      { label: 'All apps', href: url('demo/') },
+    ]}
+  />
+</Page>

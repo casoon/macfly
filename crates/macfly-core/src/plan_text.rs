@@ -317,6 +317,157 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
             },
             Vec::new(),
         ),
+        PlanOperation::MailFlag {
+            local_ids, flagged, ..
+        } => (
+            match lang {
+                Lang::De if *flagged => format!("{} Mail(s) markieren", local_ids.len()),
+                Lang::De => format!("Markierung bei {} Mail(s) entfernen", local_ids.len()),
+                Lang::En if *flagged => format!("Flag {} mail(s)", local_ids.len()),
+                Lang::En => format!("Remove the flag from {} mail(s)", local_ids.len()),
+            },
+            Vec::new(),
+        ),
+        PlanOperation::MailMoveBatch {
+            local_ids,
+            from_mailbox,
+            to_mailbox,
+            ..
+        } => (
+            match lang {
+                Lang::De => format!(
+                    "{} Mail(s) von '{from_mailbox}' nach '{to_mailbox}' verschieben",
+                    local_ids.len()
+                ),
+                Lang::En => format!(
+                    "Move {} mail(s) from '{from_mailbox}' to '{to_mailbox}'",
+                    local_ids.len()
+                ),
+            },
+            Vec::new(),
+        ),
+        PlanOperation::MailSaveAttachments {
+            local_ids,
+            destination,
+            ext,
+            ..
+        } => {
+            let mut notes = vec![match lang {
+                Lang::De => format!("Ziel: {destination}"),
+                Lang::En => format!("To: {destination}"),
+            }];
+            if !ext.is_empty() {
+                notes.push(match lang {
+                    Lang::De => format!("Nur Dateien vom Typ: {}", ext.join(", ")),
+                    Lang::En => format!("Only file types: {}", ext.join(", ")),
+                });
+            }
+            notes.push(lang.t(
+                "Bestehende Dateien werden nie überschrieben, die Mails bleiben unverändert.",
+                "Existing files are never overwritten, the mails stay unchanged.",
+            ));
+            (
+                match lang {
+                    Lang::De => format!("Anhänge von {} Mail(s) speichern", local_ids.len()),
+                    Lang::En => format!("Save attachments of {} mail(s)", local_ids.len()),
+                },
+                notes,
+            )
+        }
+        PlanOperation::RemindersComplete {
+            reminders,
+            completed,
+        } => (
+            match lang {
+                Lang::De if *completed => format!("{} Erinnerung(en) abschließen", reminders.len()),
+                Lang::De => format!("{} Erinnerung(en) wieder öffnen", reminders.len()),
+                Lang::En if *completed => format!("Complete {} reminder(s)", reminders.len()),
+                Lang::En => format!("Reopen {} reminder(s)", reminders.len()),
+            },
+            limited(
+                lang,
+                reminders.iter().map(|r| format!("'{}'", r.title)).collect(),
+            ),
+        ),
+        PlanOperation::RemindersReschedule { reminders, due } => (
+            match lang {
+                Lang::De => format!("{} Erinnerung(en) auf {due} verschieben", reminders.len()),
+                Lang::En => format!("Reschedule {} reminder(s) to {due}", reminders.len()),
+            },
+            limited(
+                lang,
+                reminders.iter().map(|r| format!("'{}'", r.title)).collect(),
+            ),
+        ),
+        PlanOperation::RemindersMove { reminders, to_list } => (
+            match lang {
+                Lang::De => format!(
+                    "{} Erinnerung(en) in die Liste '{to_list}' verschieben",
+                    reminders.len()
+                ),
+                Lang::En => format!("Move {} reminder(s) to list '{to_list}'", reminders.len()),
+            },
+            limited(
+                lang,
+                reminders.iter().map(|r| format!("'{}'", r.title)).collect(),
+            ),
+        ),
+        PlanOperation::CalendarCreateEvent {
+            calendar,
+            title,
+            start,
+            end,
+            location,
+            notes,
+        } => {
+            let mut lines = vec![format!("{start} – {end}")];
+            if let Some(c) = calendar {
+                lines.push(format!("{}: {c}", lang.t("Kalender", "Calendar")));
+            }
+            if let Some(l) = location {
+                lines.push(format!("{}: {l}", lang.t("Ort", "Location")));
+            }
+            if let Some(n) = notes {
+                lines.push(format!("{}: {n}", lang.t("Notiz", "Notes")));
+            }
+            lines.push(lang.t(
+                "Ohne Teilnehmer: es werden keine Einladungen verschickt.",
+                "No attendees: no invitations are sent.",
+            ));
+            (
+                match lang {
+                    Lang::De => format!("Termin '{title}' anlegen"),
+                    Lang::En => format!("Create event '{title}'"),
+                },
+                lines,
+            )
+        }
+        PlanOperation::PhotosImport {
+            source_dir,
+            album,
+            recursive,
+        } => {
+            let mut lines = vec![match lang {
+                Lang::De => format!("Quelle: {source_dir}"),
+                Lang::En => format!("From: {source_dir}"),
+            }];
+            if *recursive {
+                lines.push(lang.t("Mit Unterordnern", "Including subfolders"));
+            }
+            lines.push(lang.t(
+                "Fotos legt die Bilder in der Mediathek an; rückgängig nur über „Zuletzt gelöscht“.",
+                "Photos adds the pictures to your library; undo only via Recently Deleted.",
+            ));
+            (
+                match (lang, album) {
+                    (Lang::De, Some(a)) => format!("Bilder in Fotos importieren (Album '{a}')"),
+                    (Lang::De, None) => "Bilder in Fotos importieren".to_string(),
+                    (Lang::En, Some(a)) => format!("Import pictures into Photos (album '{a}')"),
+                    (Lang::En, None) => "Import pictures into Photos".to_string(),
+                },
+                lines,
+            )
+        }
         PlanOperation::FilesTrash { paths, label } => {
             let count = paths.len();
             let from = label

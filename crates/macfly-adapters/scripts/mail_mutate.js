@@ -140,5 +140,94 @@ function findMessage(found, localId) {
     });
   }
 
+  if (action === "mail_flag") {
+    const found = findMailbox(Mail, input.account, input.mailbox);
+    let done = 0;
+    const failed = [];
+    for (const id of input.local_ids || []) {
+      try {
+        findMessage(found, id).flaggedStatus = Boolean(input.flagged);
+        done++;
+      } catch (e) {
+        failed.push(id + ": " + e.message);
+      }
+    }
+    return JSON.stringify({
+      ok: failed.length === 0,
+      detail:
+        done + " Mail(s) " + (input.flagged ? "markiert" : "ohne Markierung") +
+        (failed.length ? "; fehlgeschlagen: " + failed.join("; ") : ""),
+    });
+  }
+
+  if (action === "mail_move_batch") {
+    const src = findMailbox(Mail, input.account, input.from_mailbox);
+    const dst = findMailbox(Mail, input.account, input.to_mailbox);
+    let done = 0;
+    const failed = [];
+    for (const id of input.local_ids || []) {
+      try {
+        Mail.move(findMessage(src, id), { to: dst.mailbox });
+        done++;
+      } catch (e) {
+        failed.push(id + ": " + e.message);
+      }
+    }
+    return JSON.stringify({
+      ok: failed.length === 0,
+      detail:
+        done + " Mail(s) verschoben: " + input.from_mailbox + " → " + input.to_mailbox +
+        (failed.length ? "; fehlgeschlagen: " + failed.join("; ") : ""),
+    });
+  }
+
+  if (action === "mail_save_attachments") {
+    const found = findMailbox(Mail, input.account, input.mailbox);
+    const fm = $.NSFileManager.defaultManager;
+    const dir = String(input.destination);
+    fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, $(), null);
+    const exts = (input.ext || []).map((e) => String(e).toLowerCase());
+    const saved = [];
+    const failed = [];
+    // Nie überschreiben: bei vorhandenem Namen " (2)", " (3)" … anhängen.
+    function freePath(name) {
+      const clean = name.replace(/[\/:]/g, "_");
+      const dot = clean.lastIndexOf(".");
+      const stem = dot > 0 ? clean.slice(0, dot) : clean;
+      const ext = dot > 0 ? clean.slice(dot) : "";
+      let candidate = dir + "/" + clean;
+      let n = 2;
+      while (fm.fileExistsAtPath($(candidate))) {
+        candidate = dir + "/" + stem + " (" + n + ")" + ext;
+        n++;
+      }
+      return candidate;
+    }
+    for (const id of input.local_ids || []) {
+      try {
+        const msg = findMessage(found, id);
+        const atts = msg.mailAttachments();
+        for (let i = 0; i < atts.length; i++) {
+          const name = String(atts[i].name());
+          const dot = name.lastIndexOf(".");
+          const e = dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
+          if (exts.length > 0 && !exts.includes(e)) continue;
+          const target = freePath(name);
+          Mail.save(atts[i], { in: Path(target) });
+          saved.push(target);
+        }
+      } catch (e) {
+        failed.push(id + ": " + e.message);
+      }
+    }
+    return JSON.stringify({
+      ok: failed.length === 0,
+      detail:
+        saved.length + " Anhang/Anhänge gespeichert in " + dir +
+        (failed.length ? "; fehlgeschlagen: " + failed.join("; ") : ""),
+      saved: saved,
+    });
+  }
+
   throw new Error("Unbekannte Mail-Aktion: " + action);
 })();

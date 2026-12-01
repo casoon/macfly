@@ -16,6 +16,7 @@ use crate::jxa::run_jxa;
 
 const SCRIPT_ALBUMS: &str = include_str!("../scripts/photos_albums.js");
 const SCRIPT_LIST: &str = include_str!("../scripts/photos_list.js");
+const SCRIPT_IMPORT: &str = include_str!("../scripts/photos_import.js");
 const SCRIPT_EXPORT_ITEM: &str = include_str!("../scripts/photos_export_item.js");
 
 /// Originale aus iCloud müssen erst geladen werden; ein einzelnes Foto darf deshalb länger dauern.
@@ -26,6 +27,80 @@ const CONVERTIBLE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "gif", "bmp", "dng", "cr2", "cr3", "nef",
     "arw", "raf", "orf", "rw2",
 ];
+
+/// Dateiendungen, die Fotos importieren kann.
+const IMPORTABLE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "gif", "bmp", "dng", "cr2", "cr3", "nef",
+    "arw", "raf", "orf", "rw2", "mov", "mp4", "m4v",
+];
+/// So viele Dateien pro Aufruf an Fotos; größere Mengen laufen in Chargen.
+const IMPORT_BATCH: usize = 100;
+const IMPORT_MIN_TIMEOUT_SECS: u64 = 600;
+
+#[derive(Debug, serde::Serialize)]
+pub struct ImportPreview {
+    pub source: String,
+    pub files: usize,
+    pub total_bytes: u64,
+    /// Anzahl je Endung.
+    pub by_extension: std::collections::BTreeMap<String, usize>,
+    /// RAW-Dateien mit einer `.xmp`-Datei daneben (Fotos liest diese Sidecars evtl. nicht).
+    pub with_xmp_sidecar: usize,
+    /// JPEG/HEIC/TIFF, in denen ein eingebettetes Aufnahmedatum gefunden wurde.
+    pub with_capture_date: usize,
+    /// Dieselben Typen ohne Aufnahmedatum: Fotos nähme das Dateidatum.
+    pub without_capture_date: usize,
+    pub warnings: Vec<String>,
+}
+
+fn importable_files(dir: &Path, recursive: bool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let path = e.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                if recursive && !e.file_name().to_string_lossy().starts_with('.') {
+                    stack.push(path);
+                }
+            } else if meta.is_file()
+                && !e.file_name().to_string_lossy().starts_with('.')
+                && path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+                    IMPORTABLE_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str())
+                })
+            {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Sucht in den ersten 64 KB nach einem EXIF-Datum (`YYYY:MM:DD HH:MM:SS`).
+fn has_exif_date(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = vec![0u8; 65_536];
+    let n = f.read(&mut buf).unwrap_or(0);
+    buf[..n].windows(19).any(|w| {
+        w[4] == b':'
+            && w[7] == b':'
+            && w[10] == b' '
+            && w[13] == b':'
+            && w[16] == b':'
+            && w[..4].iter().all(u8::is_ascii_digit)
+            && (w[0] == b'1' || w[0] == b'2')
+            && w[5..7].iter().all(u8::is_ascii_digit)
+            && w[8..10].iter().all(u8::is_ascii_digit)
+    })
+}
 
 pub struct PhotosAdapter {
     timeout_secs: u64,
@@ -111,11 +186,131 @@ impl PhotosAdapter {
         })
     }
 
+    /// Prüft einen Ordner vor dem Import (nur lesend): Dateien, Typen, Aufnahmedaten, Sidecars.
+    pub fn import_preview(
+        &self,
+        profile: &ProfileConfig,
+        source_dir: &str,
+        recursive: bool,
+    ) -> Result<ImportPreview, MacflyError> {
+        let dir = profile.export.check_destination(source_dir)?;
+        if !dir.is_dir() {
+            return Err(MacflyError::NotFound(format!(
+                "Ordner '{source_dir}' existiert nicht"
+            )));
+        }
+        let files = importable_files(&dir, recursive);
+        let mut by_extension = std::collections::BTreeMap::new();
+        let (mut total_bytes, mut with_xmp, mut with_date, mut without_date) = (0u64, 0, 0, 0);
+        for f in &files {
+            let ext = f
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            *by_extension.entry(ext.clone()).or_insert(0) += 1;
+            total_bytes += fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+            if f.with_extension("xmp").exists() || f.with_extension("XMP").exists() {
+                with_xmp += 1;
+            }
+            if matches!(
+                ext.as_str(),
+                "jpg" | "jpeg" | "heic" | "heif" | "tif" | "tiff"
+            ) {
+                if has_exif_date(f) {
+                    with_date += 1;
+                } else {
+                    without_date += 1;
+                }
+            }
+        }
+        let mut warnings = Vec::new();
+        if files.is_empty() {
+            warnings.push("Keine importierbaren Dateien gefunden.".to_string());
+        }
+        if without_date > 0 {
+            warnings.push(format!(
+                "{without_date} Datei(en) ohne eingebettetes Aufnahmedatum: Fotos nimmt das Dateidatum."
+            ));
+        }
+        if with_xmp > 0 {
+            warnings.push(format!(
+                "{with_xmp} Datei(en) mit .xmp-Sidecar: ob Fotos diese liest, vorher mit wenigen Dateien prüfen."
+            ));
+        }
+        Ok(ImportPreview {
+            source: dir.display().to_string(),
+            files: files.len(),
+            total_bytes,
+            by_extension,
+            with_xmp_sidecar: with_xmp,
+            with_capture_date: with_date,
+            without_capture_date: without_date,
+            warnings,
+        })
+    }
+
+    fn import(
+        &self,
+        profile: &ProfileConfig,
+        source_dir: &str,
+        album: Option<&str>,
+        recursive: bool,
+    ) -> Result<String, MacflyError> {
+        // Die Profil-Regeln können sich seit der Planerstellung geändert haben.
+        let dir = profile.export.check_destination(source_dir)?;
+        let files = importable_files(&dir, recursive);
+        if files.is_empty() {
+            return Err(MacflyError::NotFound(format!(
+                "Keine importierbaren Dateien in '{source_dir}'"
+            )));
+        }
+        #[derive(Deserialize)]
+        struct Res {
+            imported: usize,
+        }
+        let mut imported = 0;
+        for (i, chunk) in files.chunks(IMPORT_BATCH).enumerate() {
+            let paths: Vec<String> = chunk.iter().map(|p| p.display().to_string()).collect();
+            let res: Res = run_jxa(
+                "Apple Photos",
+                SCRIPT_IMPORT,
+                &serde_json::json!({ "files": paths, "album": album }),
+                self.timeout_secs.max(IMPORT_MIN_TIMEOUT_SECS),
+            )
+            .map_err(|e| {
+                MacflyError::ScriptError(format!(
+                    "Charge {} fehlgeschlagen nach {imported} importierten Dateien: {e}",
+                    i + 1
+                ))
+            })?;
+            imported += res.imported;
+        }
+        if imported == 0 {
+            return Err(MacflyError::ScriptError(format!(
+                "Fotos hat keine der {} Datei(en) importiert (alle schon vorhanden oder nicht lesbar)",
+                files.len()
+            )));
+        }
+        Ok(format!(
+            "{imported} von {} Datei(en) in Fotos importiert (Duplikate prüft Fotos selbst)",
+            files.len()
+        ))
+    }
+
     pub fn execute_operation(
         &self,
         profile: &ProfileConfig,
         op: &PlanOperation,
     ) -> Result<String, MacflyError> {
+        if let PlanOperation::PhotosImport {
+            source_dir,
+            album,
+            recursive,
+        } = op
+        {
+            return self.import(profile, source_dir, album.as_deref(), *recursive);
+        }
         let PlanOperation::PhotosExport {
             media_ids,
             destination,
@@ -746,5 +941,22 @@ mod tests {
             assert!(none.unwrap().is_none());
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn exif_date_detection_and_import_listing() {
+        let dir = std::env::temp_dir().join(format!("macfly-imp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a.jpg"), b"xx2019:07:04 12:30:15xx").unwrap();
+        fs::write(dir.join("b.JPG"), b"no date here").unwrap();
+        fs::write(dir.join("sub/c.png"), b"x").unwrap();
+        fs::write(dir.join("notes.txt"), b"x").unwrap();
+        fs::write(dir.join(".hidden.jpg"), b"x").unwrap();
+        assert!(has_exif_date(&dir.join("a.jpg")));
+        assert!(!has_exif_date(&dir.join("b.JPG")));
+        assert_eq!(importable_files(&dir, false).len(), 2);
+        assert_eq!(importable_files(&dir, true).len(), 3);
+        let _ = fs::remove_dir_all(dir);
     }
 }

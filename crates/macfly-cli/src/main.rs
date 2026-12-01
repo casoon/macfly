@@ -16,6 +16,7 @@ use macfly_adapters::context::{
 use macfly_adapters::executor::apply_approved_plan;
 use macfly_adapters::hygiene::HygieneAdapter;
 use macfly_adapters::index::SearchIndex;
+use macfly_adapters::mail::AttachmentQuery;
 use macfly_adapters::mail::{ListMailQuery, MailAdapter};
 use macfly_adapters::music::MusicAdapter;
 use macfly_adapters::notes::{ListNotesQuery, NotesAdapter};
@@ -293,6 +294,54 @@ enum NotesAction {
 enum MailAction {
     /// Übersicht über Accounts, Postfächer (Ungelesen) und Apple-Mail-Signaturen
     Overview,
+    /// Postfach-Audit (nur lesend): Absender nach Volumen, Newsletter-Kandidaten, alte ungelesene Mails
+    Audit {
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long, default_value = "INBOX")]
+        mailbox: String,
+        /// Ab wie vielen Tagen eine ungelesene Mail als alt gilt
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+        /// Wie viele der neuesten Mails geprüft werden
+        #[arg(long, default_value_t = 500)]
+        scan: usize,
+    },
+    /// Mails mit Anhängen auflisten (nur Metadaten)
+    Attachments {
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long, default_value = "INBOX")]
+        mailbox: String,
+        /// Absender enthält (ohne Groß-/Kleinschreibung)
+        #[arg(long)]
+        from: Option<String>,
+        /// Nur Mails ab diesem Datum (JJJJ-MM-TT)
+        #[arg(long)]
+        since: Option<String>,
+        /// Nur diese Endungen, z. B. `--ext pdf`
+        #[arg(long)]
+        ext: Vec<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long, default_value_t = 200)]
+        scan: usize,
+    },
+    /// Erstellt einen Plan (`mail_save_attachments`): Anhänge der Mails als neue Dateien speichern
+    SaveAttachments {
+        #[arg(long)]
+        account: String,
+        #[arg(long, default_value = "INBOX")]
+        mailbox: String,
+        /// Zielordner
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        ext: Vec<String>,
+        /// Mail-IDs (`local_id` aus `mail attachments`)
+        #[arg(required = true)]
+        local_ids: Vec<String>,
+    },
     /// Zeigt die direkt in Apple Mail gepflegten Signaturen/Footer
     Signatures,
     /// Listet E-Mails (Default: INBOX)
@@ -347,6 +396,27 @@ enum MailAction {
 
 #[derive(Subcommand)]
 enum CalendarAction {
+    /// Überschneidungen und Termine ohne Puffer (nur lesend)
+    Conflicts {
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+    },
+    /// Erstellt einen Plan (`calendar_create_event`): Termin ohne Teilnehmer anlegen
+    Add {
+        #[arg(long)]
+        title: String,
+        /// Beginn, lokale Zeit `JJJJ-MM-TTTHH:MM`
+        #[arg(long)]
+        start: String,
+        #[arg(long)]
+        end: String,
+        #[arg(long)]
+        calendar: Option<String>,
+        #[arg(long)]
+        location: Option<String>,
+        #[arg(long)]
+        notes: Option<String>,
+    },
     /// Kommende Termine der nächsten N Tage
     Events {
         #[arg(long, default_value_t = 7)]
@@ -369,6 +439,12 @@ enum CalendarAction {
 
 #[derive(Subcommand)]
 enum RemindersAction {
+    /// Altlasten sichtbar machen (nur lesend): überfällig, ohne Datum, doppelt, sehr alt, leere Listen
+    Audit {
+        /// Ab wie vielen Tagen eine offene Erinnerung als sehr alt gilt
+        #[arg(long, default_value_t = 180)]
+        older_than_days: u64,
+    },
     /// Offene Erinnerungen auflisten
     List {
         #[arg(long)]
@@ -597,6 +673,17 @@ impl From<ConvertArg> for ImageFormat {
 
 #[derive(Subcommand)]
 enum PhotosAction {
+    /// Erstellt einen Plan (`photos_import`): Bilder eines Ordners in Fotos importieren (zeigt vorab einen Report)
+    Import {
+        /// Quellordner
+        #[arg(long = "from")]
+        from: String,
+        /// Album, in das importiert wird (wird bei Bedarf angelegt)
+        #[arg(long)]
+        album: Option<String>,
+        #[arg(long)]
+        recursive: bool,
+    },
     /// Alben mit Anzahl der Fotos auflisten
     Albums,
     /// Fotos und Videos mit Metadaten auflisten (neueste zuerst)
@@ -1398,6 +1485,128 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
     let adapter = MailAdapter::new(cfg.script_timeout_secs);
 
     match action {
+        MailAction::Audit {
+            account,
+            mailbox,
+            days,
+            scan,
+        } => {
+            let rep = adapter.audit(
+                profile_name,
+                profile,
+                account.as_deref(),
+                mailbox,
+                *days,
+                *scan,
+            )?;
+            if !matches!(cli.format, OutputFormat::Pretty) {
+                return emit_json(cli.format, &rep);
+            }
+            println!(
+                "{}: {} geprüft, {} ungelesen, {} markiert",
+                rep.mailbox, rep.scanned, rep.unread, rep.flagged
+            );
+            println!("\nAbsender mit den meisten Mails");
+            for s in &rep.top_senders {
+                println!("  {:>4}  ({} ungelesen)  {}", s.count, s.unread, s.sender);
+            }
+            println!("\nNewsletter-Kandidaten (viele Mails, überwiegend ungelesen)");
+            for s in &rep.newsletter_candidates {
+                println!("  {:>4}  ({} ungelesen)  {}", s.count, s.unread, s.sender);
+            }
+            println!(
+                "\nUngelesen seit mindestens {} Tagen ({})",
+                rep.older_than_days,
+                rep.old_unread.len()
+            );
+            for m in rep.old_unread.iter().take(15) {
+                println!(
+                    "  {}  {}  {}",
+                    m.date_received
+                        .as_deref()
+                        .unwrap_or("?")
+                        .get(..10)
+                        .unwrap_or("?"),
+                    m.local_id,
+                    m.subject
+                );
+            }
+            println!("\nAufräumen: Plan mit `mail_move_batch` oder `mail_flag` (siehe Doku).");
+            Ok(())
+        }
+        MailAction::Attachments {
+            account,
+            mailbox,
+            from,
+            since,
+            ext,
+            limit,
+            scan,
+        } => {
+            validate_since(since.as_deref())?;
+            let res = adapter.attachments(
+                profile_name,
+                profile,
+                &AttachmentQuery {
+                    account: account.clone(),
+                    mailbox: Some(mailbox.clone()),
+                    from: from.clone(),
+                    since: since.clone(),
+                    ext: ext.clone(),
+                    limit: *limit,
+                    scan_limit: *scan,
+                },
+            )?;
+            if !matches!(cli.format, OutputFormat::Pretty) {
+                return emit_json(cli.format, &res);
+            }
+            if res.is_empty() {
+                println!("Keine Mails mit passenden Anhängen gefunden.");
+            }
+            for m in &res {
+                println!(
+                    "{}  {}  {} — {}",
+                    m.date_received
+                        .as_deref()
+                        .unwrap_or("?")
+                        .get(..10)
+                        .unwrap_or("?"),
+                    m.local_id,
+                    m.sender,
+                    m.subject
+                );
+                for a in &m.attachments {
+                    println!("      {} ({})", a.name, human_size(a.size_bytes));
+                }
+            }
+            Ok(())
+        }
+        MailAction::SaveAttachments {
+            account,
+            mailbox,
+            to,
+            ext,
+            local_ids,
+        } => {
+            let store = PlanStore::default_store();
+            let proposal = PlanProposal {
+                schema_version: "1.0".to_string(),
+                summary: Some(format!(
+                    "Anhänge von {} Mail(s) nach '{to}' speichern",
+                    local_ids.len()
+                )),
+                operations: vec![PlanOperation::MailSaveAttachments {
+                    account: account.clone(),
+                    mailbox: mailbox.clone(),
+                    local_ids: local_ids.clone(),
+                    destination: to.clone(),
+                    ext: ext.clone(),
+                }],
+            };
+            let plan = store.create(profile_name, profile, proposal, 900)?;
+            emit_plan(cli, &plan)?;
+            Ok(())
+        }
         MailAction::Overview => {
             let ov = adapter.overview(profile_name, profile)?;
             match cli.format {
@@ -1792,6 +2001,56 @@ fn handle_calendar(cli: &Cli, action: &CalendarAction) -> Result<(), MacflyError
     let (cfg, _, _) = Config::load_or_default(cli.config.as_deref())?;
     let adapter = CalendarAdapter::new(cfg.script_timeout_secs);
     match action {
+        CalendarAction::Conflicts { days } => {
+            let res = adapter.conflicts(*days)?;
+            if !matches!(cli.format, OutputFormat::Pretty) {
+                return emit_json(cli.format, &res);
+            }
+            println!("Überschneidungen ({})", res.overlaps.len());
+            for p in &res.overlaps {
+                println!(
+                    "  {} ↔ {}  ({} min)",
+                    p.first.title, p.second.title, -p.gap_minutes
+                );
+            }
+            println!(
+                "\nOhne Puffer, unter 15 Minuten Pause ({})",
+                res.tight.len()
+            );
+            for p in &res.tight {
+                println!(
+                    "  {} → {}  ({} min)",
+                    p.first.title, p.second.title, p.gap_minutes
+                );
+            }
+            Ok(())
+        }
+        CalendarAction::Add {
+            title,
+            start,
+            end,
+            calendar,
+            location,
+            notes,
+        } => {
+            let (profile_name, profile) = cfg.profile(cli.profile.as_deref())?;
+            let store = PlanStore::default_store();
+            let proposal = PlanProposal {
+                schema_version: "1.0".to_string(),
+                summary: Some(format!("Termin '{title}' anlegen")),
+                operations: vec![PlanOperation::CalendarCreateEvent {
+                    calendar: calendar.clone(),
+                    title: title.clone(),
+                    start: start.clone(),
+                    end: end.clone(),
+                    location: location.clone(),
+                    notes: notes.clone(),
+                }],
+            };
+            let plan = store.create(profile_name, profile, proposal, 900)?;
+            emit_plan(cli, &plan)?;
+            Ok(())
+        }
         CalendarAction::Events {
             days,
             calendar,
@@ -1872,6 +2131,35 @@ fn handle_reminders(cli: &Cli, action: &RemindersAction) -> Result<(), MacflyErr
     let (profile_name, profile) = cfg.profile(cli.profile.as_deref())?;
     let adapter = RemindersAdapter::new(cfg.script_timeout_secs);
     match action {
+        RemindersAction::Audit { older_than_days } => {
+            let rep = adapter.audit(*older_than_days)?;
+            if !matches!(cli.format, OutputFormat::Pretty) {
+                return emit_json(cli.format, &rep);
+            }
+            println!("{} offene Erinnerungen", rep.open);
+            println!("\nÜberfällig ({})", rep.overdue.len());
+            for r in rep.overdue.iter().take(15) {
+                println!("  [{}] {}", r.list, r.title);
+            }
+            println!("\nOhne Fälligkeitsdatum: {}", rep.without_due_date);
+            println!("\nDoppelte Titel ({})", rep.duplicates.len());
+            for d in rep.duplicates.iter().take(15) {
+                println!("  {}× [{}] {}", d.count, d.list, d.title);
+            }
+            println!(
+                "\nOffen seit mindestens {} Tagen ({})",
+                rep.older_than_days,
+                rep.old_open.len()
+            );
+            for r in rep.old_open.iter().take(15) {
+                println!("  [{}] {}", r.list, r.title);
+            }
+            println!("\nLeere Listen ({})", rep.empty_lists.len());
+            for l in &rep.empty_lists {
+                println!("  {l}");
+            }
+            Ok(())
+        }
         RemindersAction::List {
             list,
             overdue,
@@ -2894,6 +3182,50 @@ fn handle_photos(cli: &Cli, action: &PhotosAction) -> Result<(), MacflyError> {
     let adapter = PhotosAdapter::new(cfg.script_timeout_secs);
 
     match action {
+        PhotosAction::Import {
+            from,
+            album,
+            recursive,
+        } => {
+            let prev = adapter.import_preview(profile, from, *recursive)?;
+            if matches!(cli.format, OutputFormat::Pretty) {
+                println!(
+                    "{} Datei(en), {} — {}",
+                    prev.files,
+                    human_size(prev.total_bytes),
+                    prev.source
+                );
+                for (ext, n) in &prev.by_extension {
+                    println!("  {n:>5}  .{ext}");
+                }
+                println!(
+                    "Aufnahmedatum eingebettet: {} · fehlt: {} · mit .xmp daneben: {}",
+                    prev.with_capture_date, prev.without_capture_date, prev.with_xmp_sidecar
+                );
+                for w in &prev.warnings {
+                    println!("  ! {w}");
+                }
+                println!();
+            }
+            if prev.files == 0 {
+                return Err(MacflyError::PlanError(
+                    "Keine importierbaren Dateien gefunden".to_string(),
+                ));
+            }
+            let store = PlanStore::default_store();
+            let proposal = PlanProposal {
+                schema_version: "1.0".to_string(),
+                summary: Some(format!("{} Datei(en) in Fotos importieren", prev.files)),
+                operations: vec![PlanOperation::PhotosImport {
+                    source_dir: from.clone(),
+                    album: album.clone(),
+                    recursive: *recursive,
+                }],
+            };
+            let plan = store.create(profile_name, profile, proposal, 900)?;
+            emit_plan(cli, &plan)?;
+            Ok(())
+        }
         PhotosAction::Albums => {
             let res = adapter.albums()?;
             match cli.format {

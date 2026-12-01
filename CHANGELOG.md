@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Mail:** `mail audit` shows senders by volume, newsletter candidates and old unread mail; `mail attachments` lists mails with attachments and `mail save-attachments` plans saving them as new files. New plan operations `mail_flag`, `mail_move_batch` and `mail_save_attachments`. Details: [Mail](https://casoon.github.io/macfly/apps/mail/).
+- **Reminders:** `reminders audit` finds overdue, undated, duplicate and very old items and empty lists; new plan operations `reminders_complete`, `reminders_reschedule` and `reminders_move`. Details: [Reminders](https://casoon.github.io/macfly/apps/reminders/).
+- **Calendar:** `calendar conflicts` finds overlaps and back-to-back events; `calendar add` plans an event without attendees (`calendar_create_event`). Details: [Calendar](https://casoon.github.io/macfly/apps/calendar/).
+- **Photos:** `photos import --from DIR` reports what an import would do and plans it (`photos_import`, high risk, always needs approval). Details: [Photos](https://casoon.github.io/macfly/apps/photos/).
+- **Site:** an Apps page and one page per app in the main navigation; the former use-case page is now the Cookbook.
 - **CLI:** `macfly broker serve` runs one process with the macOS Automation rights on a private socket; clients use `--broker` or `MACFLY_BROKER` so agents need no rights of their own. Approvals, config and schedules never go through it. Details: [Broker](https://casoon.github.io/macfly/docs/guide/broker/).
 - **CLI:** `macfly hygiene audit` lists old and large items and build artifacts in Downloads, Desktop and other allowed folders; `macfly hygiene trash` plans moving items to the Trash. Details: [Workspace hygiene](https://casoon.github.io/macfly/docs/guide/hygiene/).
 - **Plans:** `files_trash` moves items below `hygiene.allow_dirs` to the Trash through Finder; it is high risk and always needs approval.
