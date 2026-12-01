@@ -13,6 +13,7 @@ export default defineConfig({
       tagline: 'Let AI work with your Mac. On your terms.',
       accent: { light: '#1d4ed8', dark: '#7aa2ff' },
       logo: { light: 'logo.svg', dark: 'logo-dark.svg', alt: 'MacFly', height: 28 },
+      ogImage: 'og.png',
       favicon: { svg: 'favicon.svg', ico: 'favicon.ico', appleTouch: 'apple-touch-icon.png' },
       repo: 'casoon/macfly',
       license: 'MIT OR Apache-2.0',
