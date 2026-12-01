@@ -900,6 +900,25 @@ impl PlanStore {
     }
 
     pub fn approve(&self, plan_id: &str, confirm_code: &str) -> Result<StoredPlan, MacflyError> {
+        self.approve_checked(plan_id, Some(confirm_code), "human")
+    }
+
+    /// Freigabe nach erfolgreicher Touch-ID-Abfrage (statt Prüfcode).
+    pub fn approve_touch_id(&self, plan_id: &str) -> Result<StoredPlan, MacflyError> {
+        self.approve_checked(plan_id, None, "human:touch_id")
+    }
+
+    /// Freigabe nach erfolgreicher macOS-Authentifizierung (Touch ID, Watch oder Passwort).
+    pub fn approve_system_auth(&self, plan_id: &str) -> Result<StoredPlan, MacflyError> {
+        self.approve_checked(plan_id, None, "human:system_auth")
+    }
+
+    fn approve_checked(
+        &self,
+        plan_id: &str,
+        confirm_code: Option<&str>,
+        approved_by: &str,
+    ) -> Result<StoredPlan, MacflyError> {
         let mut plan = self.load(plan_id)?;
         let now = now_unix();
         if now > plan.expires_at_unix {
@@ -913,9 +932,8 @@ impl PlanStore {
                 plan.status
             )));
         }
-        if !confirm_code
-            .trim()
-            .eq_ignore_ascii_case(&plan.approval_code)
+        if let Some(code) = confirm_code
+            && !code.trim().eq_ignore_ascii_case(&plan.approval_code)
         {
             return Err(MacflyError::ApprovalError(
                 "Ungültiger Bestätigungscode".to_string(),
@@ -923,7 +941,7 @@ impl PlanStore {
         }
         plan.status = PlanStatus::Approved;
         plan.approved_at_unix = Some(now);
-        plan.approved_by = Some("human".to_string());
+        plan.approved_by = Some(approved_by.to_string());
         self.save(&plan)?;
         Ok(plan)
     }
@@ -1082,6 +1100,23 @@ mod tests {
             .replace("Archiv", "Manipuliert");
         fs::write(&path, raw).unwrap();
         assert!(store.load(&plan.plan_id).is_err());
+    }
+
+    #[test]
+    fn touch_id_approval_marks_plan_without_code() {
+        let store = temp_store("touchid");
+        let proposal = PlanProposal {
+            schema_version: "1.0".to_string(),
+            summary: Some("t".to_string()),
+            operations: vec![move_op()],
+        };
+        let plan = store
+            .create("default", &ProfileConfig::default(), proposal, 600)
+            .unwrap();
+        let approved = store.approve_touch_id(&plan.plan_id).unwrap();
+        assert_eq!(approved.status, PlanStatus::Approved);
+        assert_eq!(approved.approved_by.as_deref(), Some("human:touch_id"));
+        assert!(store.approve_touch_id(&plan.plan_id).is_err());
     }
 
     fn create_folder_op(name: &str) -> PlanOperation {
