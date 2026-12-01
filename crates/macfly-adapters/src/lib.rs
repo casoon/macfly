@@ -2,6 +2,7 @@ pub mod calendar;
 pub mod contacts;
 pub mod context;
 pub mod executor;
+pub mod index;
 pub mod jxa;
 pub mod mail;
 pub mod music;
