@@ -14,7 +14,8 @@ function readInput() {
   if (input.album) {
     const name = String(input.album);
     const found = Photos.albums.whose({ name: name })();
-    album = found.length > 0 ? found[0] : Photos.make({ new: "album", withProperties: { name: name } });
+    // Fotos ignoriert die Eigenschaft `name` beim Anlegen (Album hieße "Neues Album"); `named` greift.
+    album = found.length > 0 ? found[0] : Photos.make({ new: "album", named: name });
   }
   const files = (input.files || []).map((f) => Path(String(f)));
   const opts = { skipCheckDuplicates: false };
