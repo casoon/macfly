@@ -1328,6 +1328,36 @@ impl PlanStore {
         self.approve_checked(plan_id, None, "human:system_auth")
     }
 
+    /// Freigabe durch einen vorher bestätigten Mail-Regelsatz (`macfly mail rules trust`).
+    /// Gilt nur für Pläne, die ausschließlich aus `mail_move_batch` bestehen und höchstens
+    /// `max_mails` Mails verschieben.
+    pub fn approve_trusted_mail_rules(
+        &self,
+        plan_id: &str,
+        rules_hash: &str,
+        max_mails: usize,
+    ) -> Result<StoredPlan, MacflyError> {
+        let plan = self.load(plan_id)?;
+        let mut total = 0usize;
+        for op in &plan.operations {
+            match op {
+                PlanOperation::MailMoveBatch { messages, .. } => total += messages.len(),
+                _ => {
+                    return Err(MacflyError::ApprovalError(
+                        "Vertrauen in Mail-Regeln gilt nur für `mail_move_batch`".to_string(),
+                    ));
+                }
+            }
+        }
+        if total > max_mails {
+            return Err(MacflyError::ApprovalError(format!(
+                "{total} Mails überschreiten die Obergrenze von {max_mails} für automatische Freigabe"
+            )));
+        }
+        let short: String = rules_hash.chars().take(19).collect();
+        self.approve_checked(plan_id, None, &format!("trusted:mail-rules:{short}"))
+    }
+
     fn approve_checked(
         &self,
         plan_id: &str,
@@ -1515,6 +1545,57 @@ mod tests {
             .replace("Archiv", "Manipuliert");
         fs::write(&path, raw).unwrap();
         assert!(store.load(&plan.plan_id).is_err());
+    }
+
+    #[test]
+    fn trusted_mail_rules_approve_only_small_move_plans() {
+        let store = temp_store("trusted");
+        let profile = ProfileConfig::default();
+        let batch = |n: usize| PlanOperation::MailMoveBatch {
+            account: "iCloud".to_string(),
+            from_mailbox: "INBOX".to_string(),
+            to_mailbox: "Newsletter".to_string(),
+            messages: (0..n).map(|i| mref(&i.to_string(), "Betreff")).collect(),
+        };
+        let make = |ops: Vec<PlanOperation>| {
+            store
+                .create(
+                    "default",
+                    &profile,
+                    PlanProposal {
+                        schema_version: "1.0".to_string(),
+                        summary: Some("t".to_string()),
+                        operations: ops,
+                    },
+                    600,
+                )
+                .unwrap()
+        };
+
+        let small = make(vec![batch(3)]);
+        let ok = store
+            .approve_trusted_mail_rules(&small.plan_id, "sha256:abcdef0123456789abcdef", 5)
+            .unwrap();
+        assert_eq!(ok.status, PlanStatus::Approved);
+        assert!(ok.approved_by.unwrap().starts_with("trusted:mail-rules:"));
+
+        let big = make(vec![batch(6)]);
+        assert!(
+            store
+                .approve_trusted_mail_rules(&big.plan_id, "sha256:x", 5)
+                .is_err()
+        );
+        assert_eq!(
+            store.load(&big.plan_id).unwrap().status,
+            PlanStatus::PendingApproval
+        );
+
+        let other = make(vec![batch(1), move_op()]);
+        assert!(
+            store
+                .approve_trusted_mail_rules(&other.plan_id, "sha256:x", 5)
+                .is_err()
+        );
     }
 
     #[test]

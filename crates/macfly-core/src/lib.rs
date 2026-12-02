@@ -4,6 +4,7 @@ pub mod error;
 pub mod html;
 pub mod import;
 pub mod journal;
+pub mod mail_trust;
 pub mod model;
 pub mod plan;
 pub mod plan_schema;

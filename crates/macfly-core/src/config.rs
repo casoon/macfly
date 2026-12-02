@@ -243,6 +243,9 @@ pub struct MailRule {
     /// Betreff enthält einen dieser Texte (ohne Groß-/Kleinschreibung).
     #[serde(default)]
     pub subject_contains: Vec<String>,
+    /// Betreff enthält keinen dieser Texte (Ausnahme: solche Mails bleiben liegen).
+    #[serde(default)]
+    pub subject_excludes: Vec<String>,
     /// Nur Mails, die mindestens so viele Tage alt sind.
     #[serde(default)]
     pub older_than_days: Option<u64>,

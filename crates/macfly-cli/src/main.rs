@@ -32,6 +32,7 @@ use macfly_core::import::{
     parse_reminders_from_str,
 };
 use macfly_core::journal::AuditJournal;
+use macfly_core::mail_trust;
 use macfly_core::plan::{
     ACTION_RISKS, ImageFormat, MailRef, PhotoConvert, PlanOperation, PlanProposal, PlanStore,
     SidecarFormat, StoredPlan, preset_allows,
@@ -298,6 +299,24 @@ enum MailRulesAction {
         /// Wie viele der neuesten Mails je Postfach geprüft werden
         #[arg(long, default_value_t = 500)]
         scan_limit: usize,
+    },
+    /// Vertraut dem aktuellen Regelsatz (nur im Terminal): `run` darf dann Verschiebepläne selbst freigeben
+    Trust {
+        /// Obergrenze: so viele Mails darf ein automatisch freigegebener Plan höchstens verschieben
+        #[arg(long, default_value_t = macfly_core::mail_trust::DEFAULT_MAX_MAILS)]
+        max_mails: usize,
+        /// Vertrauen entziehen (danach braucht jeder Plan wieder deine Freigabe)
+        #[arg(long)]
+        revoke: bool,
+    },
+    /// Wie `plan`, führt den Plan aber sofort aus, wenn dem Regelsatz vertraut wird (für geplante Aufgaben)
+    Run {
+        /// Wie viele der neuesten Mails je Postfach geprüft werden
+        #[arg(long, default_value_t = 500)]
+        scan_limit: usize,
+        /// Wie lange ein nicht automatisch freigegebener Plan bereitliegt (Tage)
+        #[arg(long, default_value_t = 7)]
+        ttl_days: u64,
     },
     /// Legt aus den Treffern einen Verschiebeplan an (Freigabe: `macfly plan approve`)
     Plan {
@@ -872,7 +891,7 @@ enum ScheduleTask {
     DailyBrief,
     WeeklyReview,
     NotesAudit,
-    /// Legt täglich einen Verschiebeplan aus `mail.rules` an (Freigabe bleibt bei dir)
+    /// Wendet `mail.rules` täglich an: vertrauter Regelsatz wird ausgeführt, sonst wartet der Plan auf dich
     MailTriage,
 }
 
@@ -1666,62 +1685,14 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
             emit_plan(cli, &plan)?;
             Ok(())
         }
-        MailAction::Rules { action } => {
-            let (scan_limit, ttl_days, create_plan) = match action {
-                MailRulesAction::Check { scan_limit } => (*scan_limit, 0, false),
-                MailRulesAction::Plan {
-                    scan_limit,
-                    ttl_days,
-                } => (*scan_limit, *ttl_days, true),
-            };
-            let out = mail_rules::evaluate(&adapter, profile_name, profile, scan_limit)?;
-            let total: usize = out.hits.iter().map(|h| h.messages.len()).sum();
-            if !create_plan {
-                if !matches!(cli.format, OutputFormat::Pretty) {
-                    return emit_json(cli.format, &out);
-                }
-                for (acc, mb, n) in &out.scanned {
-                    println!("{acc} / {mb}: {n} Mails geprüft");
-                }
-                for r in &out.rules {
-                    let note = if r.target_missing {
-                        "  (Zielpostfach fehlt, übersprungen)"
-                    } else {
-                        ""
-                    };
-                    println!(
-                        "  {:>4}  {}  {} → {}{}",
-                        r.matched, r.rule, r.from_mailbox, r.to_mailbox, note
-                    );
-                }
-                println!("Gesamt: {total} Mails würden verschoben (nichts geändert).");
-                return Ok(());
-            }
-            if total == 0 {
-                match cli.format {
-                    OutputFormat::Pretty => {
-                        println!("Keine Mails treffen eine Regel, kein Plan nötig.")
-                    }
-                    _ => emit_json(
-                        cli.format,
-                        &serde_json::json!({ "ok": true, "matched": 0, "plan": null }),
-                    )?,
-                }
-                return Ok(());
-            }
-            let store = PlanStore::default_store();
-            let proposal = PlanProposal {
-                schema_version: "1.0".to_string(),
-                summary: Some(format!(
-                    "Mail-Regeln: {total} Mail(s) in {} Ordner verschieben",
-                    out.hits.len()
-                )),
-                operations: mail_rules::to_operations(&out.hits),
-            };
-            let plan = store.create(profile_name, profile, proposal, ttl_days * 86_400)?;
-            emit_plan(cli, &plan)?;
-            Ok(())
-        }
+        MailAction::Rules { action } => handle_mail_rules(
+            cli,
+            &adapter,
+            cfg.script_timeout_secs,
+            profile_name,
+            profile,
+            action,
+        ),
         MailAction::Overview => {
             let ov = adapter.overview(profile_name, profile)?;
             match cli.format {
@@ -2141,6 +2112,215 @@ fn run_apply(
         }
         _ => emit_json(cli.format, &report)?,
     }
+    Ok(())
+}
+
+/// `macfly mail rules …`: prüfen, Plan anlegen, Regelsatz vertrauen, vertraut ausführen.
+fn handle_mail_rules(
+    cli: &Cli,
+    adapter: &MailAdapter,
+    timeout_secs: u64,
+    profile_name: &str,
+    profile: &macfly_core::config::ProfileConfig,
+    action: &MailRulesAction,
+) -> Result<(), MacflyError> {
+    let rules = &profile.mail.rules;
+    let (scan_limit, ttl_days, create_plan, run) = match action {
+        MailRulesAction::Check { scan_limit } => (*scan_limit, 0, false, false),
+        MailRulesAction::Plan {
+            scan_limit,
+            ttl_days,
+        } => (*scan_limit, *ttl_days, true, false),
+        MailRulesAction::Run {
+            scan_limit,
+            ttl_days,
+        } => (*scan_limit, *ttl_days, true, true),
+        MailRulesAction::Trust { max_mails, revoke } => {
+            return handle_mail_rules_trust(
+                cli,
+                adapter,
+                profile_name,
+                profile,
+                *max_mails,
+                *revoke,
+            );
+        }
+    };
+    let out = mail_rules::evaluate(adapter, profile_name, profile, scan_limit)?;
+    let total: usize = out.hits.iter().map(|h| h.messages.len()).sum();
+    let trust = mail_trust::load(profile_name)?;
+    let trusted = trust.as_ref().filter(|t| t.matches(profile_name, rules));
+    if !create_plan {
+        if !matches!(cli.format, OutputFormat::Pretty) {
+            return emit_json(cli.format, &out);
+        }
+        for (acc, mb, n) in &out.scanned {
+            println!("{acc} / {mb}: {n} Mails geprüft");
+        }
+        for r in &out.rules {
+            let note = if r.target_missing {
+                "  (Zielpostfach fehlt, übersprungen)"
+            } else {
+                ""
+            };
+            println!(
+                "  {:>4}  {}  {} → {}{}",
+                r.matched, r.rule, r.from_mailbox, r.to_mailbox, note
+            );
+        }
+        println!("Gesamt: {total} Mails würden verschoben (nichts geändert).");
+        match (&trust, trusted) {
+            (_, Some(t)) => println!(
+                "Vertrauen: aktiv (bis {} Mails je Lauf automatisch freigegeben).",
+                t.max_mails
+            ),
+            (Some(_), None) => {
+                println!("Vertrauen: ungültig, die Regeln wurden seit der Bestätigung geändert.")
+            }
+            (None, None) => println!("Vertrauen: keines, jeder Plan braucht deine Freigabe."),
+        }
+        return Ok(());
+    }
+    if total == 0 {
+        match cli.format {
+            OutputFormat::Pretty => println!("Keine Mails treffen eine Regel, kein Plan nötig."),
+            _ => emit_json(
+                cli.format,
+                &serde_json::json!({ "ok": true, "matched": 0, "plan": null }),
+            )?,
+        }
+        return Ok(());
+    }
+    let store = PlanStore::default_store();
+    let proposal = PlanProposal {
+        schema_version: "1.0".to_string(),
+        summary: Some(format!(
+            "Mail-Regeln: {total} Mail(s) in {} Ordner verschieben",
+            out.hits.len()
+        )),
+        operations: mail_rules::to_operations(&out.hits),
+    };
+    let plan = store.create(profile_name, profile, proposal, ttl_days * 86_400)?;
+    if run {
+        match trusted {
+            Some(t) => {
+                match store.approve_trusted_mail_rules(&plan.plan_id, &t.rules_hash, t.max_mails) {
+                    Ok(_) => {
+                        return run_apply(
+                            cli,
+                            &store,
+                            timeout_secs,
+                            profile_name,
+                            profile,
+                            &plan.plan_id,
+                            false,
+                            false,
+                        );
+                    }
+                    Err(e) => eprintln!("Plan bleibt zur Freigabe liegen: {e}"),
+                }
+            }
+            None => eprintln!(
+                "Plan bleibt zur Freigabe liegen: dem Regelsatz ist nicht (mehr) vertraut (`macfly mail rules trust`)."
+            ),
+        }
+    }
+    emit_plan(cli, &plan)?;
+    Ok(())
+}
+
+/// `macfly mail rules trust`: Regelsatz bestätigen oder Vertrauen entziehen.
+fn handle_mail_rules_trust(
+    cli: &Cli,
+    adapter: &MailAdapter,
+    profile_name: &str,
+    profile: &macfly_core::config::ProfileConfig,
+    max_mails: usize,
+    revoke: bool,
+) -> Result<(), MacflyError> {
+    if revoke {
+        let had = mail_trust::revoke(profile_name)?;
+        match cli.format {
+            OutputFormat::Pretty => println!(
+                "{}",
+                if had {
+                    "Vertrauen entzogen. Jeder Plan braucht wieder deine Freigabe."
+                } else {
+                    "Es bestand kein Vertrauen."
+                }
+            ),
+            _ => emit_json(
+                cli.format,
+                &serde_json::json!({ "ok": true, "revoked": had }),
+            )?,
+        }
+        return Ok(());
+    }
+    if !io::stdin().is_terminal() {
+        return Err(MacflyError::ApprovalError(
+            "Vertrauen in Regeln erfordert immer ein interaktives Terminal (Schutz gegen Self-Approval durch Agenten oder Skripte)."
+                .to_string(),
+        ));
+    }
+    if max_mails == 0 {
+        return Err(MacflyError::PlanError(
+            "--max-mails muss größer als 0 sein".to_string(),
+        ));
+    }
+    let rules = &profile.mail.rules;
+    let out = mail_rules::evaluate(adapter, profile_name, profile, 500)?;
+    let hash = mail_trust::rules_hash(profile_name, rules)?;
+    println!(
+        "Regelsatz für Profil '{profile_name}' ({} Regeln):",
+        rules.len()
+    );
+    for r in rules {
+        let what = [
+            (!r.sender_contains.is_empty())
+                .then(|| format!("Absender: {}", r.sender_contains.join(", "))),
+            (!r.subject_contains.is_empty())
+                .then(|| format!("Betreff: {}", r.subject_contains.join(", "))),
+            (!r.subject_excludes.is_empty())
+                .then(|| format!("außer Betreff: {}", r.subject_excludes.join(", "))),
+            r.older_than_days.map(|d| format!("älter als {d} Tage")),
+            r.only_read.then(|| "nur gelesene".to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("; ");
+        println!(
+            "  • {}: {}/{} → {}  [{what}]",
+            r.name, r.account, r.mailbox, r.move_to
+        );
+    }
+    let total: usize = out.hits.iter().map(|h| h.messages.len()).sum();
+    println!("\nAktuell würden {total} Mails verschoben (Probelauf, nichts geändert).");
+    println!(
+        "Mit deiner Bestätigung gibt `macfly mail rules run` Pläne aus genau diesem Regelsatz selbst frei und führt sie aus:\n  • nur Verschieben (nichts wird gelöscht, alles lässt sich zurückverschieben)\n  • höchstens {max_mails} Mails je Lauf, größere Pläne warten auf dich\n  • jede Änderung an den Regeln hebt das Vertrauen auf"
+    );
+    let code: String = hash
+        .trim_start_matches("sha256:")
+        .chars()
+        .take(6)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    print!("\nZum Vertrauen Prüfcode '{code}' eingeben: ");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if !answer.trim().eq_ignore_ascii_case(&code) {
+        return Err(MacflyError::ApprovalError(
+            "Ungültiger Bestätigungscode, kein Vertrauen gespeichert".to_string(),
+        ));
+    }
+    mail_trust::save(&mail_trust::MailRulesTrust {
+        profile: profile_name.to_string(),
+        rules_hash: hash,
+        max_mails,
+        trusted_at_unix: macfly_core::plan::now_unix(),
+    })?;
+    println!("Vertrauen gespeichert (bis {max_mails} Mails je Lauf).");
     Ok(())
 }
 
@@ -3076,7 +3256,7 @@ fn handle_schedule(cli: &Cli, action: &ScheduleAction) -> Result<(), MacflyError
                     "json".to_string(),
                     "mail".to_string(),
                     "rules".to_string(),
-                    "plan".to_string(),
+                    "run".to_string(),
                 ],
                 ScheduleTask::NotesAudit => vec![
                     "--profile".to_string(),

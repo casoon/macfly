@@ -236,14 +236,31 @@ time. They never move anything themselves: `mail rules check` only counts, and
 
 - Criteria are combined with AND (`sender_contains`, `subject_contains`, `older_than_days`,
   `only_read`); inside a list one match is enough. At least one criterion is required.
+- `subject_excludes` keeps matching mails in place (for example `Run failed` or
+  `Action required`), so mails that need you are not filed away.
 - The first matching rule wins. Flagged mails are never moved.
 - The target mailbox must already exist in the same account; rules for a missing target
   are skipped and reported. Create it first with a `mail_create_mailbox` plan.
 - `--scan-limit` (default 500) sets how many of the newest mails per mailbox are checked.
   Large mailboxes take longer; raise `script_timeout_secs` if a scan times out.
-- `macfly schedule install --name mail-triage --task mail-triage` prepares a plan every
-  day (default 07:30). The plan waits seven days for your approval and needs the Mac to
-  be on at that time.
+- `macfly schedule install --name mail-triage --task mail-triage` runs `macfly mail rules
+  run` every day (default 07:30) and needs the Mac to be on at that time. Without trust
+  it only prepares a plan that waits seven days for your approval.
+
+##### Trusting a rule set
+
+`macfly mail rules trust` (terminal only, you type a confirmation code) records a hash of
+the current rules. While the hash matches, `mail rules run` approves and applies its own
+move plans, so the daily job needs no further approval:
+
+- Only `mail_move_batch` plans from exactly these rules qualify; nothing is deleted and
+  every move can be undone by moving the mails back.
+- A run may move at most `--max-mails` mails (default 200); a larger plan waits for you.
+- Changing any rule (senders, exclusions, target, age) invalidates the trust until you
+  confirm the new rule set. `macfly mail rules check` shows whether trust is active, and
+  `macfly mail rules trust --revoke` withdraws it.
+- Every applied plan is written to the audit journal with `trusted:mail-rules` as the
+  approver.
 
 ### Reminders and Calendar
 

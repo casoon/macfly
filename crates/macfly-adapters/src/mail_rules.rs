@@ -68,6 +68,7 @@ pub fn validate_rules(rules: &[MailRule]) -> Result<(), MacflyError> {
         if r.sender_contains
             .iter()
             .chain(&r.subject_contains)
+            .chain(&r.subject_excludes)
             .any(|t| t.trim().is_empty())
         {
             return Err(bad("leere Suchtexte sind nicht erlaubt"));
@@ -89,6 +90,9 @@ fn rule_matches(rule: &MailRule, m: &MailMessageSummary, today: i64) -> bool {
         return false;
     }
     if !rule.subject_contains.is_empty() && !contains_any(&m.subject, &rule.subject_contains) {
+        return false;
+    }
+    if contains_any(&m.subject, &rule.subject_excludes) {
         return false;
     }
     if rule.only_read && !m.read {
@@ -245,6 +249,7 @@ mod tests {
             mailbox: "INBOX".to_string(),
             sender_contains: sender.iter().map(|s| s.to_string()).collect(),
             subject_contains: vec![],
+            subject_excludes: vec![],
             older_than_days: None,
             only_read: false,
             move_to: "Benachrichtigungen".to_string(),
@@ -332,6 +337,23 @@ mod tests {
             .map(|m| m.local_id.as_str())
             .collect();
         assert_eq!(ids, ["1"]);
+    }
+
+    #[test]
+    fn excluded_subjects_stay_in_the_inbox() {
+        let mut r = rule("gh", &["github.com"]);
+        r.subject_excludes = vec!["run failed".to_string()];
+        let today = days_from_civil(2026, 12, 2);
+        let mut failed = msg("1", "x@github.com", "2026-12-01T10:00:00Z", false, false);
+        failed.subject = "[repo] Run failed: CI".to_string();
+        let ok = msg("2", "x@github.com", "2026-12-01T10:00:00Z", false, false);
+        let hits = match_rules(&[r], "iCloud", "INBOX", &[failed, ok], today);
+        let ids: Vec<_> = hits[0]
+            .messages
+            .iter()
+            .map(|m| m.local_id.as_str())
+            .collect();
+        assert_eq!(ids, ["2"]);
     }
 
     #[test]

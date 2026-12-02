@@ -664,8 +664,14 @@ impl MailAdapter {
             }
         };
 
-        let res: RawMutateResponse =
-            run_jxa("Apple Mail", SCRIPT_MUTATE, &payload, self.timeout_secs)?;
+        // Verschieben und Markieren dauern pro Mail ~1 s: große Stapel brauchen mehr als das Standard-Timeout.
+        let batch = match op {
+            PlanOperation::MailMoveBatch { messages, .. }
+            | PlanOperation::MailFlag { messages, .. } => messages.len() as u64,
+            _ => 0,
+        };
+        let timeout = self.timeout_secs.max(30 + batch * 3);
+        let res: RawMutateResponse = run_jxa("Apple Mail", SCRIPT_MUTATE, &payload, timeout)?;
         if !res.ok {
             return Err(MacflyError::ScriptError(res.detail));
         }

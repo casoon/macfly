@@ -212,14 +212,29 @@ function checkSubject(msg, expected, id) {
     const dst = findMailbox(Mail, input.account, input.to_mailbox);
     let done = 0;
     const failed = [];
+    // Erst alle prüfen, dann in EINEM Aufruf verschieben: einzeln dauert jede Mail mehrere
+    // Sekunden (IMAP), als Stapel läuft es in einem Zug.
+    const ready = [];
     for (const ref of input.messages || []) {
       try {
         const msg = findMessage(src, ref.local_id);
         checkSubject(msg, ref.subject, ref.local_id);
-        Mail.move(msg, { to: dst.mailbox });
-        done++;
+        ready.push({ ref: ref, msg: msg });
       } catch (e) {
         failed.push(ref.local_id + ": " + e.message);
+      }
+    }
+    try {
+      if (ready.length > 0) Mail.move(ready.map((r) => r.msg), { to: dst.mailbox });
+      done = ready.length;
+    } catch (_) {
+      for (const r of ready) {
+        try {
+          Mail.move(r.msg, { to: dst.mailbox });
+          done++;
+        } catch (e) {
+          failed.push(r.ref.local_id + ": " + e.message);
+        }
       }
     }
     return JSON.stringify({
