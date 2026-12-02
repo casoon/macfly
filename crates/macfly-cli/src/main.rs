@@ -745,6 +745,11 @@ enum PlanAction {
         #[arg(long, default_value_t = 900)]
         ttl_secs: u64,
     },
+    /// Beschreibt alle Plan-Operationen (Felder, Risiko, Beispiele) — Referenz zum Planbau, auch für Agenten
+    Schema {
+        /// Nur diese Aktion beschreiben, z. B. mail_move_batch
+        action: Option<String>,
+    },
     /// Listet gespeicherte Änderungspläne
     List,
     /// Zeigt Details, Diff-Vorschau und Freigabestatus eines Plans
@@ -1837,6 +1842,36 @@ fn handle_plan(cli: &Cli, action: &PlanAction) -> Result<(), MacflyError> {
             let plan = store.create(profile_name, profile, proposal, *ttl_secs)?;
             emit_plan(cli, &plan)?;
             Ok(())
+        }
+        PlanAction::Schema { action } => {
+            let schema =
+                macfly_core::plan_schema::schema_json(action.as_deref()).ok_or_else(|| {
+                    MacflyError::PlanError(format!(
+                        "Unbekannte Aktion `{}`. Bekannt: {}",
+                        action.as_deref().unwrap_or(""),
+                        macfly_core::plan_schema::action_names().join(", ")
+                    ))
+                })?;
+            match cli.format {
+                OutputFormat::Pretty => {
+                    let md = macfly_core::plan_schema::render_operations_markdown();
+                    match action {
+                        None => print!("{md}"),
+                        Some(a) => {
+                            let marker = format!("### `{a}`");
+                            let start = md.find(&marker).unwrap_or(0);
+                            let rest = &md[start..];
+                            let end = rest[marker.len()..]
+                                .find("\n### ")
+                                .map(|i| i + marker.len() + 1)
+                                .unwrap_or(rest.len());
+                            print!("{}", &rest[..end]);
+                        }
+                    }
+                    Ok(())
+                }
+                _ => emit_json(cli.format, &schema),
+            }
         }
         PlanAction::List => {
             let plans = store.list()?;

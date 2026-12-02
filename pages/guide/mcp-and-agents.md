@@ -91,8 +91,19 @@ args = ["mcp", "--profile", "default"]
 | `context_meeting_prep` | Read | Prepare for upcoming/matching calendar event with related contacts, mails & notes |
 | `context_weekly_review` | Read | Weekly review of modified notes, unread mails, overdue tasks, events & Safari tabs |
 | `plan_create` | Propose | Validate and store a proposed change plan (no execution); auto-approved if the profile's preset allows it |
+| `plan_schema` | Read | Fields, risk level, tips and an example for every plan operation (also `macfly plan schema [action]`) |
 | `plan_inspect` | Read | Inspect status, hash, and preview of a stored plan |
 | `plan_apply` | Write | Execute a plan that is already approved (by the preset or by you); rejects pending plans |
+
+## Built-in guidance for agents
+
+The MCP server hands an introduction to the client when it connects (the
+`instructions` of the MCP handshake): what MacFly does, the plan → approve →
+apply flow, limits such as the `mail_list` scan window, typical tasks and a
+one-line list of all plan operations. The `plan_schema` tool (or
+`macfly plan schema [action]` in a terminal) returns the exact fields and an
+example for every operation, so an agent can build a valid plan without reading
+the source. The same text is part of the exported `SKILL.md`.
 
 ## Ready-to-use `SKILL.md` export
 
