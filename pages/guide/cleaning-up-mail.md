@@ -88,10 +88,11 @@ rule (more `subject_excludes`) before approving; a changed rule only affects new
 ## 5. Trust the reviewed rule set and schedule it
 
 When the rules behave, record them once as trusted. This must happen in a terminal and
-needs a typed confirmation code, so an agent cannot do it for you:
+needs Touch ID (profile `approval: touch_id`/`system`) or a typed confirmation code, so an
+agent cannot do it for you:
 
 ```bash
-macfly mail rules trust                    # shows the rules and hits, asks for the code
+macfly mail rules trust                    # shows the rules and hits, asks for Touch ID or the code
 macfly schedule install --name mail-triage --task mail-triage   # daily 07:30
 ```
 
@@ -99,7 +100,13 @@ From now on `macfly mail rules run` (and the daily job) approves and applies its
 while the rule hash matches, up to `--max-mails` (default 200) per run. Editing any rule
 invalidates the trust; `macfly mail rules trust --revoke` withdraws it. Without trust the
 job only prepares a plan that waits seven days for your approval. Every applied plan is
-recorded in the audit journal.
+recorded in the audit journal. `mail.protect_senders` and `mail.protect_subjects` do not
+change the trust hash: they only restrict, so editing them keeps the trust.
+
+Each run ends with a summary (moved per folder, protected, skipped, plan id); the scheduled
+job also posts a notification with counts and folder names, never subjects. If a run moved
+too much, `macfly mail rules undo` prepares a plan that moves the mails back; you approve
+it like any plan.
 
 ## 6. Let an agent set it up
 

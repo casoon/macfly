@@ -164,6 +164,9 @@ pub struct MailMessageSummary {
     pub date_received: Option<String>,
     pub read: bool,
     pub flagged: bool,
+    /// Nur gesetzt, wenn danach gefragt wurde: Mail hat einen `List-Unsubscribe`-Header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_unsubscribe: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -225,6 +225,12 @@ pub struct MailScopeConfig {
     /// Regeln für `macfly mail rules`: Mails nach Absender/Betreff/Alter in Ordner verschieben (nur per Plan).
     #[serde(default)]
     pub rules: Vec<MailRule>,
+    /// Absender-Teiltexte (wie `sender_contains`): solche Mails verschiebt keine Regel.
+    #[serde(default)]
+    pub protect_senders: Vec<String>,
+    /// Betreff-Teiltexte: Mails mit so einem Betreff verschiebt keine Regel.
+    #[serde(default)]
+    pub protect_subjects: Vec<String>,
 }
 
 /// Eine Sortierregel. Kriterien sind UND-verknüpft; innerhalb von `sender_contains`
@@ -252,6 +258,9 @@ pub struct MailRule {
     /// Nur bereits gelesene Mails.
     #[serde(default)]
     pub only_read: bool,
+    /// `true`: nur Mails mit `List-Unsubscribe`-Header (Newsletter/Massenmail), `false`: nur ohne.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_unsubscribe: Option<bool>,
     /// Zielpostfach im selben Konto (muss existieren).
     pub move_to: String,
 }

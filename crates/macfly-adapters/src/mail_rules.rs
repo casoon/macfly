@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use macfly_core::config::{MailRule, ProfileConfig};
+use macfly_core::config::{MailRule, MailScopeConfig, ProfileConfig};
 use macfly_core::error::MacflyError;
 use macfly_core::model::MailMessageSummary;
 use macfly_core::plan::{MailRef, PlanOperation};
@@ -21,6 +21,8 @@ pub struct RuleHit {
     pub from_mailbox: String,
     pub to_mailbox: String,
     pub messages: Vec<MailMessageSummary>,
+    /// Mails, die die Regel getroffen hätte, die aber geschützt sind (bleiben liegen).
+    pub protected: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,6 +32,8 @@ pub struct RuleReport {
     pub from_mailbox: String,
     pub to_mailbox: String,
     pub matched: usize,
+    /// Geschützte Mails (`mail.protect_senders`/`protect_subjects`), die die Regel sonst getroffen hätte.
+    pub protected: usize,
     /// Zielpostfach existiert nicht → Regel wird übersprungen.
     pub target_missing: bool,
 }
@@ -60,9 +64,10 @@ pub fn validate_rules(rules: &[MailRule]) -> Result<(), MacflyError> {
         if r.sender_contains.is_empty()
             && r.subject_contains.is_empty()
             && r.older_than_days.is_none()
+            && r.list_unsubscribe.is_none()
         {
             return Err(bad(
-                "mindestens ein Kriterium nötig (sender_contains, subject_contains, older_than_days)",
+                "mindestens ein Kriterium nötig (sender_contains, subject_contains, older_than_days, list_unsubscribe)",
             ));
         }
         if r.sender_contains
@@ -98,6 +103,11 @@ fn rule_matches(rule: &MailRule, m: &MailMessageSummary, today: i64) -> bool {
     if rule.only_read && !m.read {
         return false;
     }
+    if let Some(want) = rule.list_unsubscribe
+        && m.has_unsubscribe != Some(want)
+    {
+        return false;
+    }
     if let Some(days) = rule.older_than_days {
         let old_enough = m
             .date_received
@@ -111,9 +121,16 @@ fn rule_matches(rule: &MailRule, m: &MailMessageSummary, today: i64) -> bool {
     true
 }
 
-/// Ordnet jede Mail der ersten passenden Regel zu. Markierte Mails bleiben immer liegen.
+/// Geschützt: Absender oder Betreff passt auf `mail.protect_senders`/`protect_subjects`.
+pub fn is_protected(scope: &MailScopeConfig, m: &MailMessageSummary) -> bool {
+    contains_any(&m.sender, &scope.protect_senders)
+        || contains_any(&m.subject, &scope.protect_subjects)
+}
+
+/// Ordnet jede Mail der ersten passenden Regel zu. Markierte und geschützte Mails bleiben immer liegen.
 pub fn match_rules(
     rules: &[MailRule],
+    scope: &MailScopeConfig,
     account: &str,
     mailbox: &str,
     messages: &[MailMessageSummary],
@@ -130,6 +147,7 @@ pub fn match_rules(
             from_mailbox: r.mailbox.clone(),
             to_mailbox: r.move_to.clone(),
             messages: Vec::new(),
+            protected: 0,
         })
         .collect();
     let applicable: Vec<&MailRule> = rules
@@ -141,7 +159,11 @@ pub fn match_rules(
 
     for m in messages.iter().filter(|m| !m.flagged) {
         if let Some(i) = applicable.iter().position(|r| rule_matches(r, m, today)) {
-            hits[i].messages.push(m.clone());
+            if is_protected(scope, m) {
+                hits[i].protected += 1;
+            } else {
+                hits[i].messages.push(m.clone());
+            }
         }
     }
     hits
@@ -169,6 +191,7 @@ pub fn evaluate(
         })
     };
 
+    let with_unsubscribe = rules.iter().any(|r| r.list_unsubscribe.is_some());
     let sources: BTreeSet<(String, String)> = rules
         .iter()
         .map(|r| (r.account.clone(), r.mailbox.clone()))
@@ -188,10 +211,18 @@ pub fn evaluate(
                 query: None,
                 limit: scan_limit,
                 scan_limit,
+                with_unsubscribe,
             },
         )?;
         scanned.push((account.clone(), mailbox.clone(), res.messages.len()));
-        hits.extend(match_rules(rules, account, mailbox, &res.messages, today));
+        hits.extend(match_rules(
+            rules,
+            &profile.mail,
+            account,
+            mailbox,
+            &res.messages,
+            today,
+        ));
     }
 
     let mut reports = Vec::new();
@@ -203,6 +234,7 @@ pub fn evaluate(
             from_mailbox: h.from_mailbox.clone(),
             to_mailbox: h.to_mailbox.clone(),
             matched: h.messages.len(),
+            protected: h.protected,
             target_missing,
         });
         if target_missing {
@@ -216,6 +248,81 @@ pub fn evaluate(
         rules: reports,
         hits,
     })
+}
+
+/// Liest Regeln aus JSON: ein Array oder `{ "rules": [...] }`, geprüft gegen die bestehenden Regeln.
+pub fn parse_new_rules(json: &str, existing: &[MailRule]) -> Result<Vec<MailRule>, MacflyError> {
+    let err = |e: serde_json::Error| MacflyError::PlanError(format!("Ungültige Regel-JSON: {e}"));
+    let value: serde_json::Value = serde_json::from_str(json).map_err(err)?;
+    let list = match value {
+        serde_json::Value::Object(mut o) if o.contains_key("rules") => o.remove("rules").unwrap(),
+        other => other,
+    };
+    let new: Vec<MailRule> = serde_json::from_value(list).map_err(err)?;
+    if new.is_empty() {
+        return Err(MacflyError::PlanError("Keine Regeln angegeben".to_string()));
+    }
+    let all: Vec<MailRule> = existing.iter().chain(&new).cloned().collect();
+    validate_rules(&all)?;
+    Ok(new)
+}
+
+/// Startregelsätze für `macfly mail rules init`.
+pub const TEMPLATES: [&str; 3] = ["notifications", "newsletters", "archive-old"];
+
+/// Liefert die Regeln einer Vorlage für ein Konto; `target` überschreibt den Standard-Zielordner.
+pub fn template_rules(
+    template: &str,
+    account: &str,
+    target: Option<&str>,
+) -> Result<Vec<MailRule>, MacflyError> {
+    let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let (name, default_target) = match template {
+        "notifications" => ("notifications", "Benachrichtigungen"),
+        "newsletters" => ("newsletters", "Newsletter"),
+        "archive-old" => ("archive-old", "Archiv"),
+        other => {
+            return Err(MacflyError::PlanError(format!(
+                "Unbekannte Vorlage '{other}' (erlaubt: {})",
+                TEMPLATES.join(", ")
+            )));
+        }
+    };
+    let mut rule = MailRule {
+        name: name.to_string(),
+        account: account.to_string(),
+        mailbox: "INBOX".to_string(),
+        sender_contains: vec![],
+        subject_contains: vec![],
+        subject_excludes: vec![],
+        older_than_days: None,
+        only_read: false,
+        list_unsubscribe: None,
+        move_to: target.unwrap_or(default_target).to_string(),
+    };
+    match name {
+        "notifications" => {
+            rule.sender_contains = strs(&[
+                "@github.com",
+                "@gitlab.com",
+                "@crates.io",
+                "@npmjs.com",
+                "@cloudflare.com",
+            ]);
+            rule.subject_excludes = strs(&["run failed", "action required", "security alert"]);
+        }
+        "newsletters" => {
+            rule.list_unsubscribe = Some(true);
+            rule.only_read = true;
+            rule.older_than_days = Some(7);
+        }
+        _ => {
+            rule.older_than_days = Some(90);
+            rule.only_read = true;
+        }
+    }
+    validate_rules(std::slice::from_ref(&rule))?;
+    Ok(vec![rule])
 }
 
 /// Baut aus den Treffern je Regel eine `mail_move_batch`-Operation.
@@ -252,6 +359,7 @@ mod tests {
             subject_excludes: vec![],
             older_than_days: None,
             only_read: false,
+            list_unsubscribe: None,
             move_to: "Benachrichtigungen".to_string(),
         }
     }
@@ -268,6 +376,7 @@ mod tests {
             date_received: Some(date.to_string()),
             read,
             flagged,
+            has_unsubscribe: None,
         }
     }
 
@@ -308,7 +417,14 @@ mod tests {
                 false,
             ),
         ];
-        let hits = match_rules(&rules, "iCloud", "INBOX", &msgs, today);
+        let hits = match_rules(
+            &rules,
+            &MailScopeConfig::default(),
+            "iCloud",
+            "INBOX",
+            &msgs,
+            today,
+        );
         assert_eq!(hits[0].messages.len(), 1);
         assert_eq!(hits[0].messages[0].local_id, "1");
         assert_eq!(hits[1].messages.len(), 1);
@@ -330,7 +446,14 @@ mod tests {
                 ..msg("4", "x@github.com", "", true, false)
             },
         ];
-        let hits = match_rules(&[r], "iCloud", "INBOX", &msgs, today);
+        let hits = match_rules(
+            &[r],
+            &MailScopeConfig::default(),
+            "iCloud",
+            "INBOX",
+            &msgs,
+            today,
+        );
         let ids: Vec<_> = hits[0]
             .messages
             .iter()
@@ -347,7 +470,14 @@ mod tests {
         let mut failed = msg("1", "x@github.com", "2026-12-01T10:00:00Z", false, false);
         failed.subject = "[repo] Run failed: CI".to_string();
         let ok = msg("2", "x@github.com", "2026-12-01T10:00:00Z", false, false);
-        let hits = match_rules(&[r], "iCloud", "INBOX", &[failed, ok], today);
+        let hits = match_rules(
+            &[r],
+            &MailScopeConfig::default(),
+            "iCloud",
+            "INBOX",
+            &[failed, ok],
+            today,
+        );
         let ids: Vec<_> = hits[0]
             .messages
             .iter()
@@ -367,8 +497,28 @@ mod tests {
             false,
             false,
         )];
-        assert!(match_rules(std::slice::from_ref(&r), "Google", "INBOX", &msgs, today).is_empty());
-        assert!(match_rules(&[r], "iCloud", "Junk", &msgs, today).is_empty());
+        assert!(
+            match_rules(
+                std::slice::from_ref(&r),
+                &MailScopeConfig::default(),
+                "Google",
+                "INBOX",
+                &msgs,
+                today
+            )
+            .is_empty()
+        );
+        assert!(
+            match_rules(
+                &[r],
+                &MailScopeConfig::default(),
+                "iCloud",
+                "Junk",
+                &msgs,
+                today
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -380,6 +530,111 @@ mod tests {
         let mut same = rule("gleich", &["x"]);
         same.move_to = "inbox".to_string();
         assert!(validate_rules(&[same]).is_err());
+    }
+
+    #[test]
+    fn list_unsubscribe_criterion_matches_only_known_headers() {
+        let mut r = rule("news", &[]);
+        r.list_unsubscribe = Some(true);
+        assert!(validate_rules(std::slice::from_ref(&r)).is_ok());
+        let today = days_from_civil(2026, 12, 2);
+        let mut yes = msg("1", "a@x.de", "2026-12-01T10:00:00Z", false, false);
+        yes.has_unsubscribe = Some(true);
+        let mut no = msg("2", "a@x.de", "2026-12-01T10:00:00Z", false, false);
+        no.has_unsubscribe = Some(false);
+        let unknown = msg("3", "a@x.de", "2026-12-01T10:00:00Z", false, false);
+        let scope = MailScopeConfig::default();
+        let msgs = [yes, no, unknown];
+        let hits = match_rules(
+            std::slice::from_ref(&r),
+            &scope,
+            "iCloud",
+            "INBOX",
+            &msgs,
+            today,
+        );
+        let ids: Vec<_> = hits[0]
+            .messages
+            .iter()
+            .map(|m| m.local_id.as_str())
+            .collect();
+        assert_eq!(ids, ["1"]);
+        r.list_unsubscribe = Some(false);
+        let hits = match_rules(&[r], &scope, "iCloud", "INBOX", &msgs, today);
+        let ids: Vec<_> = hits[0]
+            .messages
+            .iter()
+            .map(|m| m.local_id.as_str())
+            .collect();
+        assert_eq!(ids, ["2"]);
+    }
+
+    #[test]
+    fn protected_senders_and_subjects_are_never_moved_but_counted() {
+        let rules = vec![rule("gh", &["github.com"])];
+        let scope = MailScopeConfig {
+            protect_senders: vec!["Security@GitHub.com".to_string()],
+            protect_subjects: vec!["invoice".to_string()],
+            ..MailScopeConfig::default()
+        };
+        let today = days_from_civil(2026, 12, 2);
+        let d = "2026-12-01T10:00:00Z";
+        let a = msg("1", "security@github.com", d, false, false);
+        let mut b = msg("2", "x@github.com", d, false, false);
+        b.subject = "Your Invoice 42".to_string();
+        let c = msg("3", "x@github.com", d, false, false);
+        let hits = match_rules(&rules, &scope, "iCloud", "INBOX", &[a, b, c], today);
+        assert_eq!(hits[0].messages.len(), 1);
+        assert_eq!(hits[0].messages[0].local_id, "3");
+        assert_eq!(hits[0].protected, 2);
+    }
+
+    #[test]
+    fn protection_blocks_a_later_rule_too() {
+        // Geschützte Mail trifft Regel 1 → zählt dort, darf nicht in Regel 2 landen.
+        let rules = vec![rule("a", &["github.com"]), rule("b", &["github"])];
+        let scope = MailScopeConfig {
+            protect_senders: vec!["notifications@".to_string()],
+            ..MailScopeConfig::default()
+        };
+        let today = days_from_civil(2026, 12, 2);
+        let m = msg(
+            "1",
+            "notifications@github.com",
+            "2026-12-01T10:00:00Z",
+            false,
+            false,
+        );
+        let hits = match_rules(&rules, &scope, "iCloud", "INBOX", &[m], today);
+        assert!(hits.iter().all(|h| h.messages.is_empty()));
+        assert_eq!(hits[0].protected, 1);
+    }
+
+    #[test]
+    fn new_rules_parse_from_array_or_wrapper_and_check_duplicates() {
+        let json = serde_json::to_string(&vec![rule("a", &["x"])]).unwrap();
+        assert_eq!(parse_new_rules(&json, &[]).unwrap().len(), 1);
+        let wrapped = format!("{{\"rules\": {json}}}");
+        assert_eq!(parse_new_rules(&wrapped, &[]).unwrap().len(), 1);
+        assert!(parse_new_rules(&json, &[rule("A", &["y"])]).is_err());
+        assert!(parse_new_rules("[]", &[]).is_err());
+        assert!(parse_new_rules(r#"[{"name":"x","account":"a","move_to":"b"}]"#, &[]).is_err());
+        assert!(parse_new_rules(r#"[{"bogus":1}]"#, &[]).is_err());
+    }
+
+    #[test]
+    fn templates_are_valid_and_respect_account_and_target() {
+        for t in TEMPLATES {
+            let rules = template_rules(t, "iCloud", Some("Ablage")).unwrap();
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0].account, "iCloud");
+            assert_eq!(rules[0].move_to, "Ablage");
+            assert!(validate_rules(&rules).is_ok());
+        }
+        let news = template_rules("newsletters", "iCloud", None).unwrap();
+        assert_eq!(news[0].list_unsubscribe, Some(true));
+        assert_eq!(news[0].move_to, "Newsletter");
+        assert!(template_rules("nope", "iCloud", None).is_err());
     }
 
     #[test]
@@ -396,6 +651,7 @@ mod tests {
                 false,
                 false,
             )],
+            protected: 0,
         }];
         match &to_operations(&hits)[0] {
             PlanOperation::MailMoveBatch { messages, .. } => {

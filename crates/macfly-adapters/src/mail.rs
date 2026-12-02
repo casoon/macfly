@@ -30,6 +30,8 @@ pub struct ListMailQuery {
     pub query: Option<String>,
     pub limit: usize,
     pub scan_limit: usize,
+    /// Header lesen und `has_unsubscribe` füllen (langsamer, nur für Regeln mit `list_unsubscribe`).
+    pub with_unsubscribe: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -74,6 +76,8 @@ struct RawMailSummary {
     date_received: Option<String>,
     read: bool,
     flagged: bool,
+    #[serde(default)]
+    has_unsubscribe: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -292,6 +296,7 @@ impl MailAdapter {
             "deny_mailboxes": profile.mail.deny_mailboxes,
             "limit": if q.limit == 0 { 25 } else { q.limit },
             "scan_limit": if q.scan_limit == 0 { 150 } else { q.scan_limit },
+            "with_unsubscribe": q.with_unsubscribe,
         });
 
         let raw: RawMailListResponse =
@@ -313,6 +318,7 @@ impl MailAdapter {
                     date_received: m.date_received,
                     read: m.read,
                     flagged: m.flagged,
+                    has_unsubscribe: m.has_unsubscribe,
                 }
             })
             .collect();
@@ -348,6 +354,7 @@ impl MailAdapter {
                 query: None,
                 limit: scan_limit,
                 scan_limit,
+                with_unsubscribe: false,
             },
         )?;
         let today = today_days();

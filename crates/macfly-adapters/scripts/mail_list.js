@@ -55,6 +55,7 @@ function isoOrNull(val) {
   const denyMailboxes = (input.deny_mailboxes || []).map((s) => String(s).toLowerCase());
   const limit = Number(input.limit || 25);
   const scanLimit = Number(input.scan_limit || 150);
+  const withUnsubscribe = Boolean(input.with_unsubscribe);
 
   const Mail = Application("Mail");
   const out = [];
@@ -165,6 +166,14 @@ function isoOrNull(val) {
           flagged = Boolean(msg.flaggedStatus());
         } catch (_) {}
 
+        let hasUnsubscribe = null;
+        if (withUnsubscribe) {
+          // Whole-header read per message (~15 ms), no body is loaded.
+          try {
+            hasUnsubscribe = /^list-unsubscribe:/im.test(String(msg.allHeaders()));
+          } catch (_) {}
+        }
+
         out.push({
           local_id: localId,
           rfc_message_id: rfcId,
@@ -175,6 +184,7 @@ function isoOrNull(val) {
           date_received: dateRecv,
           read: isRead,
           flagged: flagged,
+          has_unsubscribe: hasUnsubscribe,
         });
 
         if (out.length >= limit * 2) break;

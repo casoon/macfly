@@ -507,6 +507,7 @@ pub(crate) fn dispatch_tool(
                     .get("scan_limit")
                     .and_then(Value::as_u64)
                     .unwrap_or(150) as usize,
+                with_unsubscribe: false,
             };
             Ok(serde_json::to_value(mail.list(
                 profile_name,

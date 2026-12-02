@@ -112,6 +112,7 @@ mod tests {
             subject_excludes: vec![],
             older_than_days: None,
             only_read: false,
+            list_unsubscribe: None,
             move_to: to.to_string(),
         }
     }

@@ -1338,6 +1338,15 @@ impl PlanStore {
         max_mails: usize,
     ) -> Result<StoredPlan, MacflyError> {
         let plan = self.load(plan_id)?;
+        if plan
+            .summary
+            .starts_with(crate::mail_undo::UNDO_SUMMARY_PREFIX)
+        {
+            return Err(MacflyError::ApprovalError(
+                "Rückgängig-Pläne brauchen immer die normale Freigabe, nie das Vertrauen in Mail-Regeln"
+                    .to_string(),
+            ));
+        }
         let mut total = 0usize;
         for op in &plan.operations {
             match op {
@@ -1587,6 +1596,31 @@ mod tests {
         );
         assert_eq!(
             store.load(&big.plan_id).unwrap().status,
+            PlanStatus::PendingApproval
+        );
+
+        let undo = store
+            .create(
+                "default",
+                &profile,
+                PlanProposal {
+                    schema_version: "1.0".to_string(),
+                    summary: Some(format!(
+                        "{} 3 Mail(s) zurück",
+                        crate::mail_undo::UNDO_SUMMARY_PREFIX
+                    )),
+                    operations: vec![batch(4)],
+                },
+                600,
+            )
+            .unwrap();
+        assert!(
+            store
+                .approve_trusted_mail_rules(&undo.plan_id, "sha256:x", 5)
+                .is_err()
+        );
+        assert_eq!(
+            store.load(&undo.plan_id).unwrap().status,
             PlanStatus::PendingApproval
         );
 

@@ -238,7 +238,24 @@ time. They never move anything themselves: `mail rules check` only counts, and
   `only_read`); inside a list one match is enough. At least one criterion is required.
 - `subject_excludes` keeps matching mails in place (for example `Run failed` or
   `Action required`), so mails that need you are not filed away.
+- `list_unsubscribe: true` matches mails that carry a `List-Unsubscribe` header (newsletters
+  and bulk mail), `false` the opposite. It is a criterion of its own, so it works without
+  sender lists. macfly reads the headers only when a rule uses it, never the mail body.
+  That costs roughly 50 ms per scanned mail (about 15 s more for 300 mails), so keep
+  `--scan-limit` moderate or raise `script_timeout_secs` for 500 or more mails.
 - The first matching rule wins. Flagged mails are never moved.
+- `mail.protect_senders` and `mail.protect_subjects` (lists of substrings, case-insensitive,
+  matched like `sender_contains`) protect mails from every rule. Such mails stay in place
+  and `mail rules check` reports how many each rule left alone. There are no built-in
+  protections, so the behaviour is exactly what you configured. Protecting contacts or
+  VIPs is not implemented (Apple Mail's scripting interface has no cheap lookup for it).
+
+```json
+"mail": {
+  "protect_senders": ["@bank.example", "security@"],
+  "protect_subjects": ["invoice", "action required", "security"]
+}
+```
 - The target mailbox must already exist in the same account; rules for a missing target
   are skipped and reported. Create it first with a `mail_create_mailbox` plan.
 - `--scan-limit` (default 500) sets how many of the newest mails per mailbox are checked.
@@ -246,6 +263,15 @@ time. They never move anything themselves: `mail rules check` only counts, and
 - `macfly schedule install --name mail-triage --task mail-triage` runs `macfly mail rules
   run` every day (default 07:30) and needs the Mac to be on at that time. Without trust
   it only prepares a plan that waits seven days for your approval.
+
+##### Starter rules and adding rules
+
+`macfly mail rules init --template <notifications|newsletters|archive-old> --account iCloud
+[--target Folder]` prints a ready rule as JSON and writes nothing. Review or edit it, then
+`macfly mail rules add --file rules.json` (or `--stdin`) appends the rules to the profile.
+`add` validates them, shows them and asks `y/N` on the terminal; it first copies
+`config.json` to `config.json.bak-<timestamp>`. Without a terminal it refuses, because a
+config change is persistent and needs a human. New rules end an existing trust.
 
 ##### Trusting a rule set
 
@@ -259,8 +285,30 @@ move plans, so the daily job needs no further approval:
 - Changing any rule (senders, exclusions, target, age) invalidates the trust until you
   confirm the new rule set. `macfly mail rules check` shows whether trust is active, and
   `macfly mail rules trust --revoke` withdraws it.
+- `mail.protect_senders` and `mail.protect_subjects` are not part of the trust hash, by
+  design: they can only make a rule move fewer mails, so changing them never widens what a
+  trusted run may do and does not invalidate the trust.
 - Every applied plan is written to the audit journal with `trusted:mail-rules` as the
   approver.
+- Confirmation: with `approval` set to `touch_id` (or `system`) in the profile, `trust`
+  asks for Touch ID instead of the code and falls back to the code when Touch ID is
+  unavailable. It still requires a terminal, so an agent cannot confirm for you.
+
+##### Summary, notification and undo
+
+After every `mail rules run` macfly prints a short summary: mails moved per target folder,
+how many were protected or skipped (target folder missing), and the plan id. The same line
+goes to the audit journal (status `summary`). With `--notify` it also sends a macOS
+notification; the `mail-triage` schedule passes it (reinstall an older schedule to pick it
+up). Notifications contain counts and folder names only, never subjects.
+
+`macfly mail rules undo [--plan <id>]` reverses the last (or the given) applied rules run.
+`mail rules plan/run` record the message ids, subjects and source mailbox of every plan;
+undo finds those mails in the target folder again (by RFC message id, because Apple Mail
+may assign new ids when it moves a mail) and creates a normal `mail_move_batch` plan back
+to the source folder. Approve it like any plan (`macfly plan approve`). Trusted
+auto-approval refuses undo plans. Mails that left the target folder meanwhile are skipped
+and reported; `--scan-limit` (default 1000) bounds the search.
 
 ### Reminders and Calendar
 
