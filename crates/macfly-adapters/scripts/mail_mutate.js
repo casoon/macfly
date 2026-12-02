@@ -52,6 +52,22 @@ function findMessage(found, localId) {
   return msg;
 }
 
+// Gegenprobe: Die Mail mit dieser ID muss den erwarteten Betreff haben, sonst wird sie nicht angefasst.
+// Eine ID allein kann eine fremde Mail treffen (erfundene oder veraltete ID).
+function normSubject(s) {
+  const t = String(s || "").replace(/\s+/g, " ").trim();
+  return t === "(Ohne Betreff)" ? "" : t;
+}
+function checkSubject(msg, expected, id) {
+  let actual = "";
+  try {
+    actual = msg.subject();
+  } catch (_) {}
+  if (normSubject(actual) !== normSubject(expected)) {
+    throw new Error("Betreff passt nicht zur ID " + id + " (Mail unverändert gelassen)");
+  }
+}
+
 (function () {
   const input = readInput();
   const Mail = Application("Mail");
@@ -121,7 +137,9 @@ function findMessage(found, localId) {
 
   if (action === "mail_mark_read") {
     const found = findMailbox(Mail, input.account, input.mailbox);
-    findMessage(found, input.local_id).readStatus = Boolean(input.read);
+    const msg = findMessage(found, input.local_id);
+    checkSubject(msg, input.expected_subject, input.local_id);
+    msg.readStatus = Boolean(input.read);
     return JSON.stringify({
       ok: true,
       detail:
@@ -132,7 +150,9 @@ function findMessage(found, localId) {
   if (action === "mail_move") {
     const src = findMailbox(Mail, input.account, input.from_mailbox);
     const dst = findMailbox(Mail, input.account, input.to_mailbox);
-    Mail.move(findMessage(src, input.local_id), { to: dst.mailbox });
+    const one = findMessage(src, input.local_id);
+    checkSubject(one, input.expected_subject, input.local_id);
+    Mail.move(one, { to: dst.mailbox });
     return JSON.stringify({
       ok: true,
       detail:
@@ -144,12 +164,14 @@ function findMessage(found, localId) {
     const found = findMailbox(Mail, input.account, input.mailbox);
     let done = 0;
     const failed = [];
-    for (const id of input.local_ids || []) {
+    for (const ref of input.messages || []) {
       try {
-        findMessage(found, id).flaggedStatus = Boolean(input.flagged);
+        const msg = findMessage(found, ref.local_id);
+        checkSubject(msg, ref.subject, ref.local_id);
+        msg.flaggedStatus = Boolean(input.flagged);
         done++;
       } catch (e) {
-        failed.push(id + ": " + e.message);
+        failed.push(ref.local_id + ": " + e.message);
       }
     }
     return JSON.stringify({
@@ -165,12 +187,14 @@ function findMessage(found, localId) {
     const dst = findMailbox(Mail, input.account, input.to_mailbox);
     let done = 0;
     const failed = [];
-    for (const id of input.local_ids || []) {
+    for (const ref of input.messages || []) {
       try {
-        Mail.move(findMessage(src, id), { to: dst.mailbox });
+        const msg = findMessage(src, ref.local_id);
+        checkSubject(msg, ref.subject, ref.local_id);
+        Mail.move(msg, { to: dst.mailbox });
         done++;
       } catch (e) {
-        failed.push(id + ": " + e.message);
+        failed.push(ref.local_id + ": " + e.message);
       }
     }
     return JSON.stringify({
@@ -203,9 +227,11 @@ function findMessage(found, localId) {
       }
       return candidate;
     }
-    for (const id of input.local_ids || []) {
+    for (const ref of input.messages || []) {
+      const id = ref.local_id;
       try {
         const msg = findMessage(found, id);
+        checkSubject(msg, ref.subject, id);
         const atts = msg.mailAttachments();
         for (let i = 0; i < atts.length; i++) {
           const name = String(atts[i].name());

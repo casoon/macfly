@@ -318,18 +318,24 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
             Vec::new(),
         ),
         PlanOperation::MailFlag {
-            local_ids, flagged, ..
+            messages, flagged, ..
         } => (
             match lang {
-                Lang::De if *flagged => format!("{} Mail(s) markieren", local_ids.len()),
-                Lang::De => format!("Markierung bei {} Mail(s) entfernen", local_ids.len()),
-                Lang::En if *flagged => format!("Flag {} mail(s)", local_ids.len()),
-                Lang::En => format!("Remove the flag from {} mail(s)", local_ids.len()),
+                Lang::De if *flagged => format!("{} Mail(s) markieren", messages.len()),
+                Lang::De => format!("Markierung bei {} Mail(s) entfernen", messages.len()),
+                Lang::En if *flagged => format!("Flag {} mail(s)", messages.len()),
+                Lang::En => format!("Remove the flag from {} mail(s)", messages.len()),
             },
-            Vec::new(),
+            limited(
+                lang,
+                messages
+                    .iter()
+                    .map(|m| format!("'{}'", m.subject))
+                    .collect(),
+            ),
         ),
         PlanOperation::MailMoveBatch {
-            local_ids,
+            messages,
             from_mailbox,
             to_mailbox,
             ..
@@ -337,17 +343,23 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
             match lang {
                 Lang::De => format!(
                     "{} Mail(s) von '{from_mailbox}' nach '{to_mailbox}' verschieben",
-                    local_ids.len()
+                    messages.len()
                 ),
                 Lang::En => format!(
                     "Move {} mail(s) from '{from_mailbox}' to '{to_mailbox}'",
-                    local_ids.len()
+                    messages.len()
                 ),
             },
-            Vec::new(),
+            limited(
+                lang,
+                messages
+                    .iter()
+                    .map(|m| format!("'{}'", m.subject))
+                    .collect(),
+            ),
         ),
         PlanOperation::MailSaveAttachments {
-            local_ids,
+            messages,
             destination,
             ext,
             ..
@@ -362,14 +374,21 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
                     Lang::En => format!("Only file types: {}", ext.join(", ")),
                 });
             }
+            notes.extend(limited(
+                lang,
+                messages
+                    .iter()
+                    .map(|m| format!("'{}'", m.subject))
+                    .collect(),
+            ));
             notes.push(lang.t(
                 "Bestehende Dateien werden nie überschrieben, die Mails bleiben unverändert.",
                 "Existing files are never overwritten, the mails stay unchanged.",
             ));
             (
                 match lang {
-                    Lang::De => format!("Anhänge von {} Mail(s) speichern", local_ids.len()),
-                    Lang::En => format!("Save attachments of {} mail(s)", local_ids.len()),
+                    Lang::De => format!("Anhänge von {} Mail(s) speichern", messages.len()),
+                    Lang::En => format!("Save attachments of {} mail(s)", messages.len()),
                 },
                 notes,
             )
