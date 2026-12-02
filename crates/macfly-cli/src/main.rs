@@ -2268,6 +2268,7 @@ fn handle_mail_rules_trust(
         ));
     }
     let rules = &profile.mail.rules;
+    eprintln!("Prüfe aktuelle Treffer (kann bei großen Postfächern eine Minute dauern) …");
     let out = mail_rules::evaluate(adapter, profile_name, profile, 500)?;
     let hash = mail_trust::rules_hash(profile_name, rules)?;
     println!(
