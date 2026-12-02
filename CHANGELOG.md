@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-02
+
 ### Breaking
 
 - **Plans:** mail operations now carry the mail's subject as a check. `mail_move` and `mail_mark_read` need `expected_subject`; `mail_flag`, `mail_move_batch` and `mail_save_attachments` take `messages` (`local_id` and `subject`) instead of `local_ids`. Plans without the subject are refused with a hint. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#mail-triage-and-attachments).
