@@ -565,24 +565,28 @@ impl MailAdapter {
             }
             PlanOperation::MailMarkRead {
                 local_id,
+                expected_subject,
                 account,
                 mailbox,
                 read,
             } => serde_json::json!({
                 "action": "mail_mark_read",
                 "local_id": local_id,
+                "expected_subject": expected_subject,
                 "account": account,
                 "mailbox": mailbox,
                 "read": read,
             }),
             PlanOperation::MailMove {
                 local_id,
+                expected_subject,
                 account,
                 from_mailbox,
                 to_mailbox,
             } => serde_json::json!({
                 "action": "mail_move",
                 "local_id": local_id,
+                "expected_subject": expected_subject,
                 "account": account,
                 "from_mailbox": from_mailbox,
                 "to_mailbox": to_mailbox,
@@ -590,31 +594,31 @@ impl MailAdapter {
             PlanOperation::MailFlag {
                 account,
                 mailbox,
-                local_ids,
+                messages,
                 flagged,
             } => serde_json::json!({
                 "action": "mail_flag",
                 "account": account,
                 "mailbox": mailbox,
-                "local_ids": local_ids,
+                "messages": messages,
                 "flagged": flagged,
             }),
             PlanOperation::MailMoveBatch {
                 account,
                 from_mailbox,
                 to_mailbox,
-                local_ids,
+                messages,
             } => serde_json::json!({
                 "action": "mail_move_batch",
                 "account": account,
                 "from_mailbox": from_mailbox,
                 "to_mailbox": to_mailbox,
-                "local_ids": local_ids,
+                "messages": messages,
             }),
             PlanOperation::MailSaveAttachments {
                 account,
                 mailbox,
-                local_ids,
+                messages,
                 destination,
                 ext,
             } => {
@@ -626,7 +630,7 @@ impl MailAdapter {
                         "action": "mail_save_attachments",
                         "account": account,
                         "mailbox": mailbox,
-                        "local_ids": local_ids,
+                        "messages": messages,
                         "destination": dest.display().to_string(),
                         "ext": ext,
                     }),
@@ -667,6 +671,13 @@ impl MailAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Jede Aktion, die eine Mail per ID anfasst, prüft vorher den Betreff.
+    #[test]
+    fn mutate_script_checks_the_subject_before_touching_a_mail() {
+        assert_eq!(SCRIPT_MUTATE.matches("checkSubject(").count(), 6); // Definition + 5 Aufrufe
+        assert!(!SCRIPT_MUTATE.contains("input.local_ids"));
+    }
 
     #[test]
     fn date_helpers_agree_with_known_values() {

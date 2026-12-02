@@ -88,6 +88,7 @@ macfly index search "invoice" --source mail`,
       'Mails are only ever saved as drafts; macFly cannot send.',
       'Attachments are not scanned for content, only their metadata is shown.',
       'Saved attachments go to folders allowed by `export.allow_dirs`; the journal records a SHA-256 for each file.',
+      'Every mail in a plan is named by ID and subject. If the subject does not match the ID, the mail is left alone and reported, so a wrong ID cannot hit another message.',
       'Mail text passes the DLP filter: keys, IBANs, card numbers and codes are redacted.',
     ],
     docs: [

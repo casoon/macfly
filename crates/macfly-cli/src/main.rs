@@ -32,8 +32,8 @@ use macfly_core::import::{
 };
 use macfly_core::journal::AuditJournal;
 use macfly_core::plan::{
-    ACTION_RISKS, ImageFormat, PhotoConvert, PlanOperation, PlanProposal, PlanStore, SidecarFormat,
-    StoredPlan, preset_allows,
+    ACTION_RISKS, ImageFormat, MailRef, PhotoConvert, PlanOperation, PlanProposal, PlanStore,
+    SidecarFormat, StoredPlan, preset_allows,
 };
 use macfly_core::plan_text::Lang;
 use macfly_core::report_export::{
@@ -1588,6 +1588,22 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
             ext,
             local_ids,
         } => {
+            // Der Betreff jeder Mail kommt als Gegenprobe in den Plan (eine ID allein kann falsch sein).
+            let mut messages = Vec::new();
+            for id in local_ids {
+                let msg = adapter.read(
+                    profile_name,
+                    profile,
+                    id,
+                    Some(account.as_str()),
+                    Some(mailbox.as_str()),
+                    false,
+                )?;
+                messages.push(MailRef {
+                    local_id: id.clone(),
+                    subject: msg.subject,
+                });
+            }
             let store = PlanStore::default_store();
             let proposal = PlanProposal {
                 schema_version: "1.0".to_string(),
@@ -1598,7 +1614,7 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
                 operations: vec![PlanOperation::MailSaveAttachments {
                     account: account.clone(),
                     mailbox: mailbox.clone(),
-                    local_ids: local_ids.clone(),
+                    messages,
                     destination: to.clone(),
                     ext: ext.clone(),
                 }],

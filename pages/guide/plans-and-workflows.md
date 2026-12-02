@@ -148,6 +148,7 @@ authentication dialog and accepts any of the three; the plan is recorded as
     {
       "action": "mail_mark_read",
       "local_id": "12345",
+      "expected_subject": "Re: Project timeline",
       "account": "Work",
       "mailbox": "INBOX",
       "read": true
@@ -155,6 +156,7 @@ authentication dialog and accepts any of the three; the plan is recorded as
     {
       "action": "mail_move",
       "local_id": "12345",
+      "expected_subject": "Re: Project timeline",
       "account": "Work",
       "from_mailbox": "INBOX",
       "to_mailbox": "Archive"
@@ -179,14 +181,23 @@ authentication dialog and accepts any of the three; the plan is recorded as
       "account": "iCloud",
       "from_mailbox": "INBOX",
       "to_mailbox": "Archive",
-      "local_ids": ["122070", "122077"]
+      "messages": [
+        { "local_id": "122070", "subject": "Weekly digest" },
+        { "local_id": "122077", "subject": "Your receipt" }
+      ]
     },
-    { "action": "mail_flag", "account": "iCloud", "mailbox": "INBOX", "local_ids": ["122081"], "flagged": true },
+    {
+      "action": "mail_flag",
+      "account": "iCloud",
+      "mailbox": "INBOX",
+      "messages": [{ "local_id": "122081", "subject": "Contract draft" }],
+      "flagged": true
+    },
     {
       "action": "mail_save_attachments",
       "account": "iCloud",
       "mailbox": "INBOX",
-      "local_ids": ["122090"],
+      "messages": [{ "local_id": "122090", "subject": "Invoice 2026-114" }],
       "destination": "~/Documents/Invoices",
       "ext": ["pdf"]
     }
@@ -194,6 +205,12 @@ authentication dialog and accepts any of the three; the plan is recorded as
 }
 ```
 
+> **Every mail is addressed by ID and subject.** The subject is a check: if the mail with
+> that ID has a different subject (a wrong, invented or outdated ID), macFly leaves it
+> untouched and reports it. Without a subject the plan is refused. Take both from
+> `mail list`, `mail search` or `mail audit`. A mail gets a new ID when it moves to
+> another mailbox.
+>
 > `mail_move_batch` moves many messages as one operation, so a clean-up plan stays
 > readable and does not count as dozens of operations. Nothing is deleted. Saved
 > attachments never overwrite a file (a number is appended) and the journal records a

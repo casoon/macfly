@@ -76,12 +76,18 @@ pub enum PlanOperation {
     },
     MailMarkRead {
         local_id: String,
+        /// Betreff der Mail als Gegenprobe (Pflicht); stimmt er nicht, passiert nichts.
+        #[serde(default)]
+        expected_subject: String,
         account: String,
         mailbox: String,
         read: bool,
     },
     MailMove {
         local_id: String,
+        /// Betreff der Mail als Gegenprobe (Pflicht); stimmt er nicht, passiert nichts.
+        #[serde(default)]
+        expected_subject: String,
         account: String,
         from_mailbox: String,
         to_mailbox: String,
@@ -90,7 +96,7 @@ pub enum PlanOperation {
     MailFlag {
         account: String,
         mailbox: String,
-        local_ids: Vec<String>,
+        messages: Vec<MailRef>,
         flagged: bool,
     },
     /// Verschiebt mehrere Mails eines Postfachs in ein anderes (eine Operation statt vieler).
@@ -98,13 +104,13 @@ pub enum PlanOperation {
         account: String,
         from_mailbox: String,
         to_mailbox: String,
-        local_ids: Vec<String>,
+        messages: Vec<MailRef>,
     },
     /// Speichert Anhänge ausgewählter Mails als neue Dateien (nie überschreibend).
     MailSaveAttachments {
         account: String,
         mailbox: String,
-        local_ids: Vec<String>,
+        messages: Vec<MailRef>,
         destination: String,
         /// Nur diese Endungen (ohne Punkt, z. B. `pdf`); leer: alle.
         #[serde(default)]
@@ -189,11 +195,30 @@ pub enum PlanOperation {
     },
 }
 
+/// Verweis auf eine Mail. Der Betreff dient als Gegenprobe: Die lokale ID allein kann eine fremde
+/// Mail treffen (z. B. bei einer erfundenen oder veralteten ID), der Betreff muss zur Mail passen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailRef {
+    pub local_id: String,
+    pub subject: String,
+}
+
 /// Verweis auf eine Erinnerung; der Titel dient als Gegenprobe, falls sich die ID geändert hat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReminderRef {
     pub id: String,
     pub title: String,
+}
+
+/// Die Betreff-Gegenprobe ist Pflicht: ohne sie träfe eine falsche ID unbemerkt eine fremde Mail.
+fn require_subject(subject: &str) -> Result<(), MacflyError> {
+    if subject.trim().is_empty() {
+        return Err(MacflyError::PlanError(
+            "Mail-Operation benötigt den Betreff der Mail als Gegenprobe (`expected_subject` bzw. `subject`); er steht in `mail list`, `mail search` und `mail audit`"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn default_true() -> bool {
@@ -544,17 +569,28 @@ impl PlanOperation {
                 lines.push(format!("    Playlist: {playlist}"));
                 lines.push(format!("    Titel:    {}", track_ids.len()));
             }
-            Self::MailFlag { local_ids, .. } | Self::MailMoveBatch { local_ids, .. } => {
-                lines.push(format!("    Mails:       {}", local_ids.len()));
-                lines.extend(local_ids.iter().take(20).map(|i| format!("    → {i}")));
+            Self::MailFlag { messages, .. } | Self::MailMoveBatch { messages, .. } => {
+                lines.push(format!("    Mails:       {}", messages.len()));
+                lines.extend(
+                    messages
+                        .iter()
+                        .take(20)
+                        .map(|m| format!("    → {} · {}", m.local_id, m.subject)),
+                );
             }
             Self::MailSaveAttachments {
-                local_ids,
+                messages,
                 destination,
                 ext,
                 ..
             } => {
-                lines.push(format!("    Mails:       {}", local_ids.len()));
+                lines.push(format!("    Mails:       {}", messages.len()));
+                lines.extend(
+                    messages
+                        .iter()
+                        .take(20)
+                        .map(|m| format!("    → {} · {}", m.local_id, m.subject)),
+                );
                 lines.push(format!("    Ziel:        {destination}"));
                 if !ext.is_empty() {
                     lines.push(format!("    Nur:         {}", ext.join(", ")));
@@ -748,10 +784,10 @@ impl PlanOperation {
                 track_ids.len()
             ),
             Self::MailFlag {
-                local_ids, flagged, ..
+                messages, flagged, ..
             } => format!(
                 "[mail.flag] {} Mail(s) {}",
-                local_ids.len(),
+                messages.len(),
                 if *flagged {
                     "markieren"
                 } else {
@@ -759,21 +795,21 @@ impl PlanOperation {
                 }
             ),
             Self::MailMoveBatch {
-                local_ids,
+                messages,
                 from_mailbox,
                 to_mailbox,
                 ..
             } => format!(
                 "[mail.move_batch] {} Mail(s) von '{from_mailbox}' → '{to_mailbox}'",
-                local_ids.len()
+                messages.len()
             ),
             Self::MailSaveAttachments {
-                local_ids,
+                messages,
                 destination,
                 ..
             } => format!(
                 "[mail.save_attachments] Anhänge von {} Mail(s) → '{destination}'",
-                local_ids.len()
+                messages.len()
             ),
             Self::RemindersComplete {
                 reminders,
@@ -926,8 +962,12 @@ impl PlanOperation {
                 }
             }
             Self::MailMarkRead {
-                account, mailbox, ..
+                account,
+                mailbox,
+                expected_subject,
+                ..
             } => {
+                require_subject(expected_subject)?;
                 if !profile.mail.is_account_allowed(account)
                     || !profile.mail.is_mailbox_allowed(mailbox)
                 {
@@ -940,8 +980,10 @@ impl PlanOperation {
                 account,
                 from_mailbox,
                 to_mailbox,
+                expected_subject,
                 ..
             } => {
+                require_subject(expected_subject)?;
                 if !profile.mail.is_account_allowed(account)
                     || !profile.mail.is_mailbox_allowed(from_mailbox)
                     || !profile.mail.is_mailbox_allowed(to_mailbox)
@@ -979,25 +1021,33 @@ impl PlanOperation {
             Self::MailFlag {
                 account,
                 mailbox,
-                local_ids,
+                messages,
                 ..
             }
             | Self::MailMoveBatch {
                 account,
                 from_mailbox: mailbox,
-                local_ids,
+                messages,
                 ..
             }
             | Self::MailSaveAttachments {
                 account,
                 mailbox,
-                local_ids,
+                messages,
                 ..
             } => {
-                if local_ids.is_empty() {
+                if messages.is_empty() {
                     return Err(MacflyError::PlanError(
-                        "Mail-Operation benötigt mindestens eine Mail-ID".to_string(),
+                        "Mail-Operation benötigt mindestens eine Mail (ID und Betreff)".to_string(),
                     ));
+                }
+                for m in messages.iter() {
+                    if m.local_id.trim().is_empty() {
+                        return Err(MacflyError::PlanError(
+                            "Mail-Verweis ohne `local_id`".to_string(),
+                        ));
+                    }
+                    require_subject(&m.subject)?;
                 }
                 if !profile.mail.is_account_allowed(account) {
                     return Err(MacflyError::ScopeDenied(format!(
@@ -1460,6 +1510,65 @@ mod tests {
         assert!(store.approve_touch_id(&plan.plan_id).is_err());
     }
 
+    fn mref(id: &str, subject: &str) -> MailRef {
+        MailRef {
+            local_id: id.to_string(),
+            subject: subject.to_string(),
+        }
+    }
+
+    #[test]
+    fn mail_operations_require_the_subject_check() {
+        let profile = ProfileConfig::default();
+        let check = |op: PlanOperation| op.validate_against_profile("default", &profile);
+        // Ohne Betreff: abgelehnt, auch wenn die ID stimmt.
+        assert!(
+            check(PlanOperation::MailMove {
+                local_id: "1".to_string(),
+                expected_subject: String::new(),
+                account: "A".to_string(),
+                from_mailbox: "INBOX".to_string(),
+                to_mailbox: "Archive".to_string(),
+            })
+            .is_err()
+        );
+        assert!(
+            check(PlanOperation::MailMarkRead {
+                local_id: "1".to_string(),
+                expected_subject: "  ".to_string(),
+                account: "A".to_string(),
+                mailbox: "INBOX".to_string(),
+                read: true,
+            })
+            .is_err()
+        );
+        assert!(
+            check(PlanOperation::MailMoveBatch {
+                account: "A".to_string(),
+                from_mailbox: "INBOX".to_string(),
+                to_mailbox: "Archive".to_string(),
+                messages: vec![mref("1", "ok"), mref("2", "")],
+            })
+            .is_err()
+        );
+        assert!(
+            check(PlanOperation::MailFlag {
+                account: "A".to_string(),
+                mailbox: "INBOX".to_string(),
+                messages: vec![mref("1", "Betreff")],
+                flagged: true,
+            })
+            .is_ok()
+        );
+        // Ein altes Plan-JSON ohne `expected_subject` lässt sich lesen und wird mit Hinweis abgelehnt.
+        let old: PlanOperation = serde_json::from_str(
+            r#"{"action":"mail_move","local_id":"1","account":"A","from_mailbox":"INBOX","to_mailbox":"Archive"}"#,
+        )
+        .unwrap();
+        let err = check(old).unwrap_err().to_string();
+        assert!(err.contains("Betreff"));
+    }
+
     #[test]
     fn new_operations_validate_input_and_scope() {
         let profile = ProfileConfig::default();
@@ -1508,7 +1617,7 @@ mod tests {
             check(PlanOperation::MailSaveAttachments {
                 account: "A".to_string(),
                 mailbox: "INBOX".to_string(),
-                local_ids: vec!["1".to_string()],
+                messages: vec![mref("1", "S")],
                 destination: "~/Library/x".to_string(),
                 ext: vec![],
             })
@@ -1625,19 +1734,19 @@ mod tests {
             PlanOperation::MailFlag {
                 account: "A".to_string(),
                 mailbox: "INBOX".to_string(),
-                local_ids: vec!["1".to_string()],
+                messages: vec![mref("1", "S")],
                 flagged: true,
             },
             PlanOperation::MailMoveBatch {
                 account: "A".to_string(),
                 from_mailbox: "INBOX".to_string(),
                 to_mailbox: "Archive".to_string(),
-                local_ids: vec!["1".to_string()],
+                messages: vec![mref("1", "S")],
             },
             PlanOperation::MailSaveAttachments {
                 account: "A".to_string(),
                 mailbox: "INBOX".to_string(),
-                local_ids: vec!["1".to_string()],
+                messages: vec![mref("1", "S")],
                 destination: "~/Documents/x".to_string(),
                 ext: Vec::new(),
             },
