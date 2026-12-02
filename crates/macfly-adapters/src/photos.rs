@@ -959,4 +959,11 @@ mod tests {
         assert_eq!(importable_files(&dir, true).len(), 3);
         let _ = fs::remove_dir_all(dir);
     }
+
+    /// Fotos ignoriert `withProperties: {name}` beim Anlegen eines Albums (es hieße „Neues Album“).
+    #[test]
+    fn import_script_names_new_albums_with_named() {
+        assert!(SCRIPT_IMPORT.contains("named: name"));
+        assert!(!SCRIPT_IMPORT.contains("withProperties"));
+    }
 }
