@@ -64,8 +64,9 @@ order: 3
 - **Agent Skill Export & `launchd` scheduler:** `macfly skill export` and
   `macfly schedule install` / `list` / `remove`
 
-## Next Milestones
+## Deferred
 
 - **Plan-hash-bound approval:** Touch ID approval exists (`approval` in the
   profile); binding it cryptographically to the canonical SHA-256 plan hash
-  needs a separately signed helper
+  needs a separately signed helper, and with it an Apple Developer account for
+  signing and notarization. Deferred until such an account exists.
