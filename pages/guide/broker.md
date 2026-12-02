@@ -19,6 +19,26 @@ macfly --format agent notes list
 macfly plan create --stdin < plan.json
 ```
 
+The MCP server can use the broker too, so a desktop client such as Claude Desktop
+needs no macOS rights either:
+
+```json
+{
+  "mcpServers": {
+    "macfly": {
+      "command": "macfly",
+      "args": ["mcp"],
+      "env": { "MACFLY_BROKER": "1" }
+    }
+  }
+}
+```
+
+`macfly mcp` then only speaks the protocol; every tool call goes to the broker, which
+runs it with its own profile. The tools are the same as without the broker (reading,
+context packs, `plan_create`, `plan_inspect`, `plan_apply`), and approval stays out of
+reach.
+
 The socket is `~/.local/share/macfly/broker.sock` (`0600`, in a `0700` folder).
 Use `broker serve --socket <path>` for another place; the path must be shorter
 than about 100 characters. `MACFLY_BROKER` can also be a socket path, and `0`
@@ -43,7 +63,7 @@ DLP redaction, plan hashes and the journal behave exactly as without it.
 
 - The broker protects the macOS rights, not your user account: any process of
   your user can open the socket and use the commands above.
-- Only the CLI is forwarded. `macfly mcp` still talks to the apps itself and
-  needs the rights.
+- Tool calls run in the broker's own process with its profile, so the profile the
+  broker was started with decides what the MCP client may see.
 - The approval is not yet bound to the plan hash (Touch ID asks you, but does
   not sign the hash). That would need a separately signed helper.

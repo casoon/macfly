@@ -77,6 +77,11 @@ impl MacflyError {
         }
     }
 
+    /// Der Fehler-Umschlag als JSON, z. B. für MCP-Antworten und den Broker.
+    pub fn to_envelope_value(&self) -> serde_json::Value {
+        serde_json::to_value(self.to_envelope()).unwrap_or(serde_json::Value::Null)
+    }
+
     pub fn to_envelope(&self) -> ErrorEnvelope {
         ErrorEnvelope {
             ok: false,

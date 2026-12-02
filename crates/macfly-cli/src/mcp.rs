@@ -48,6 +48,21 @@ pub fn run_mcp_server(
     profile_name: &str,
     profile: &ProfileConfig,
 ) -> Result<(), MacflyError> {
+    serve_stdio(&|name, args| {
+        dispatch_tool(cfg, profile_name, profile, name, args).map_err(|e| e.to_envelope_value())
+    })
+}
+
+/// Wie `run_mcp_server`, aber jeder Tool-Aufruf geht an den Broker (`macfly broker serve`):
+/// Dieser Prozess braucht dann selbst keine macOS-Rechte.
+pub fn run_mcp_server_via_broker(socket: &std::path::Path) -> Result<(), MacflyError> {
+    serve_stdio(&|name, args| crate::broker::call_tool(socket, name, args))
+}
+
+/// Ergebnis eines Tool-Aufrufs: die Nutzlast oder der Fehler-Umschlag (JSON).
+type ToolOutcome = Result<Value, Value>;
+
+fn serve_stdio(call: &dyn Fn(&str, &Value) -> ToolOutcome) -> Result<(), MacflyError> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
@@ -109,7 +124,7 @@ pub fn run_mcp_server(
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                match dispatch_tool(cfg, profile_name, profile, tool_name, &args) {
+                match call(tool_name, &args) {
                     Ok(payload) => json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -121,13 +136,13 @@ pub fn run_mcp_server(
                             "isError": false
                         }
                     }),
-                    Err(err) => json!({
+                    Err(envelope) => json!({
                         "jsonrpc": "2.0",
                         "id": id,
                         "result": {
                             "content": [{
                                 "type": "text",
-                                "text": serde_json::to_string_pretty(&err.to_envelope())?
+                                "text": serde_json::to_string_pretty(&envelope)?
                             }],
                             "isError": true
                         }
@@ -402,7 +417,7 @@ fn raw_tool_definitions() -> Value {
     ])
 }
 
-fn dispatch_tool(
+pub(crate) fn dispatch_tool(
     cfg: &Config,
     profile_name: &str,
     profile: &ProfileConfig,

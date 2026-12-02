@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **MCP:** with `MACFLY_BROKER` or `--broker`, `macfly mcp` forwards every tool call to the running broker, so MCP clients need no macOS Automation rights either. Details: [Broker](https://casoon.github.io/macfly/docs/guide/broker/).
+
 ## [0.11.0] - 2026-12-02
 
 ### Breaking

@@ -4,6 +4,10 @@ description: Connect MacFly to Claude Desktop, Cursor, Codex, or custom agents u
 order: 3
 ---
 
+> **No macOS rights for the client:** start `macfly broker serve` yourself and set
+> `MACFLY_BROKER=1` for the MCP server; tool calls then run in the broker. See
+> [Broker](../broker/).
+
 MacFly gives you two clean integration paths from the **exact same binary**:
 
 1. **CLI-first (`--format agent`):** Ideal for terminal agents, local LLM

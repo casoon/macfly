@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use macfly_core::config::data_dir;
+use macfly_core::config::{Config, ProfileConfig, data_dir};
 use macfly_core::error::MacflyError;
 use serde::{Deserialize, Serialize};
 
@@ -47,9 +47,23 @@ const FORBIDDEN_FLAGS: &[&str] = &["--profile", "--config", "--no-redact", "--br
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
+    /// CLI-Argumente (Befehlsmodus).
+    #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub stdin: Option<String>,
+    /// MCP-Werkzeug (Werkzeugmodus): Name und Argumente; `args` bleibt dann leer.
+    #[serde(default)]
+    pub tool: Option<String>,
+    #[serde(default)]
+    pub arguments: Option<serde_json::Value>,
+}
+
+/// Profil, Config und Einstellungen, die der Broker für Werkzeug-Aufrufe im Speicher hält.
+struct ToolContext {
+    cfg: Config,
+    profile_name: String,
+    profile: ProfileConfig,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -163,11 +177,35 @@ fn run_command(req: &Request, pinned: &[String], exe: &Path) -> Result<Response,
     })
 }
 
-fn handle(stream: UnixStream, pinned: &[String], exe: &Path) {
+/// Führt ein MCP-Werkzeug im Broker aus. Es sind genau die Werkzeuge des MCP-Servers
+/// (nur Lesen, Kontext und Pläne; keine Freigabe).
+fn run_tool(ctx: &ToolContext, name: &str, args: &serde_json::Value) -> Response {
+    match crate::mcp::dispatch_tool(&ctx.cfg, &ctx.profile_name, &ctx.profile, name, args) {
+        Ok(v) => Response {
+            exit_code: 0,
+            stdout: v.to_string(),
+            stderr: String::new(),
+        },
+        Err(e) => Response {
+            exit_code: 1,
+            stdout: e.to_envelope_value().to_string(),
+            stderr: String::new(),
+        },
+    }
+}
+
+fn handle(stream: UnixStream, pinned: &[String], exe: &Path, ctx: &ToolContext) {
     let mut line = String::new();
     let mut reader = BufReader::new((&stream).take(MAX_REQUEST_BYTES));
     let resp = match reader.read_line(&mut line) {
         Ok(_) => match serde_json::from_str::<Request>(&line) {
+            Ok(req) if req.tool.is_some() => run_tool(
+                ctx,
+                req.tool.as_deref().unwrap_or(""),
+                &req.arguments
+                    .clone()
+                    .unwrap_or_else(|| serde_json::json!({})),
+            ),
             Ok(req) => match check_args(&req.args) {
                 Ok(()) => run_command(&req, pinned, exe).unwrap_or_else(|e| Response {
                     exit_code: 1,
@@ -231,6 +269,16 @@ pub fn serve(
         pinned.extend(["--config".to_string(), c.display().to_string()]);
     }
     let exe = std::env::current_exe()?;
+    let (cfg, _, _) = Config::load_or_default(config)?;
+    let (tool_profile_name, tool_profile) = {
+        let (n, p) = cfg.profile(profile)?;
+        (n.to_string(), p.clone())
+    };
+    let ctx = std::sync::Arc::new(ToolContext {
+        cfg,
+        profile_name: tool_profile_name,
+        profile: tool_profile,
+    });
     eprintln!(
         "macfly-broker lauscht auf {} (Profil: {}). Beenden mit Ctrl-C.",
         socket.display(),
@@ -240,7 +288,8 @@ pub fn serve(
         let Ok(stream) = stream else { continue };
         let pinned = pinned.clone();
         let exe = exe.clone();
-        thread::spawn(move || handle(stream, &pinned, &exe));
+        let ctx = ctx.clone();
+        thread::spawn(move || handle(stream, &pinned, &exe, &ctx));
     }
     Ok(())
 }
@@ -257,11 +306,51 @@ pub fn request(
             socket.display()
         ))
     })?;
-    let line = serde_json::to_string(&Request { args, stdin })?;
+    let line = serde_json::to_string(&Request {
+        args,
+        stdin,
+        tool: None,
+        arguments: None,
+    })?;
     writeln!(stream, "{line}")?;
     let mut resp = String::new();
     BufReader::new(&stream).read_line(&mut resp)?;
     serde_json::from_str(&resp).map_err(MacflyError::from)
+}
+
+/// Ruft ein MCP-Werkzeug über den Broker auf. `Err` ist der Fehler-Umschlag (JSON), wie ihn der
+/// MCP-Server selbst liefern würde, auch bei Verbindungsfehlern.
+pub fn call_tool(
+    socket: &Path,
+    name: &str,
+    arguments: &serde_json::Value,
+) -> Result<serde_json::Value, serde_json::Value> {
+    let ask = || -> Result<Response, MacflyError> {
+        let mut stream = UnixStream::connect(socket).map_err(|e| {
+            MacflyError::ScriptError(format!(
+                "Broker unter {} nicht erreichbar ({e}). Starten mit: macfly broker serve",
+                socket.display()
+            ))
+        })?;
+        let line = serde_json::to_string(&Request {
+            args: Vec::new(),
+            stdin: None,
+            tool: Some(name.to_string()),
+            arguments: Some(arguments.clone()),
+        })?;
+        writeln!(stream, "{line}")?;
+        let mut raw = String::new();
+        BufReader::new(&stream).read_line(&mut raw)?;
+        Ok(serde_json::from_str(&raw)?)
+    };
+    let resp = ask().map_err(|e| e.to_envelope_value())?;
+    let body: serde_json::Value =
+        serde_json::from_str(&resp.stdout).map_err(|e| MacflyError::from(e).to_envelope_value())?;
+    if resp.exit_code == 0 {
+        Ok(body)
+    } else {
+        Err(body)
+    }
 }
 
 #[cfg(test)]
@@ -290,5 +379,38 @@ mod tests {
         assert!(check_args(&a(&["notes", "read", "x", "--no-redact"])).is_err());
         assert!(check_args(&a(&["--config=/tmp/x.json", "notes", "list"])).is_err());
         assert!(check_args(&a(&[])).is_err());
+    }
+
+    #[test]
+    fn tool_calls_round_trip_through_the_broker() {
+        let dir = std::env::temp_dir().join(format!("mfb-{}", std::process::id()));
+        let socket = dir.join("b.sock");
+        let sock = socket.clone();
+        std::thread::spawn(move || {
+            let _ = serve(&sock, None, None);
+        });
+        for _ in 0..100 {
+            if socket.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // Unbekanntes Werkzeug: kommt als Fehler-Umschlag zurück, ohne macOS anzufassen.
+        let err = call_tool(&socket, "gibt_es_nicht", &serde_json::json!({})).unwrap_err();
+        assert_eq!(err["ok"], false);
+        // Ohne laufenden Broker: Fehler-Umschlag mit Hinweis, kein Absturz.
+        let gone = call_tool(
+            &dir.join("nope.sock"),
+            "notes_overview",
+            &serde_json::json!({}),
+        )
+        .unwrap_err();
+        assert!(
+            gone["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Broker")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
