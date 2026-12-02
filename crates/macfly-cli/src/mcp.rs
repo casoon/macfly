@@ -105,6 +105,7 @@ fn serve_stdio(call: &dyn Fn(&str, &Value) -> ToolOutcome) -> Result<(), MacflyE
                     "result": {
                         "protocolVersion": negotiated,
                         "capabilities": { "tools": { "listChanged": false } },
+                        "instructions": server_instructions(),
                         "serverInfo": {
                             "name": "macfly",
                             "version": env!("CARGO_PKG_VERSION")
@@ -161,6 +162,19 @@ fn serve_stdio(call: &dyn Fn(&str, &Value) -> ToolOutcome) -> Result<(), MacflyE
     }
 
     Ok(())
+}
+
+/// Einführung, die MCP-Clients beim Verbinden an den Agenten weiterreichen: Was MacFly kann,
+/// wie Änderungen ablaufen und wie die Plan-Operationen aufgebaut sind.
+fn server_instructions() -> String {
+    format!(
+        "MacFly: safe, read-first access to Apple Notes, Mail, Contacts, Calendar, Reminders, \
+Safari, Photos, Music and Shortcuts on this Mac. Writes never happen directly: build a plan with \
+`plan_create`, the user approves it in their terminal, then it is applied. Call `plan_schema` for \
+the exact fields of every operation.\n\n{}\n{}",
+        macfly_core::plan_schema::WORKFLOW_GUIDE,
+        macfly_core::plan_schema::render_operations_overview()
+    )
 }
 
 fn tool_definitions() -> Value {
@@ -224,15 +238,16 @@ fn raw_tool_definitions() -> Value {
         },
         {
             "name": "mail_list",
-            "description": "Listet oder sucht E-Mails in Apple Mail (Default: INBOX).",
+            "description": "Listet oder sucht E-Mails in Apple Mail (Default: INBOX). ACHTUNG: Durchsucht nur die neuesten `scan_limit` Mails des Postfachs (Default 150) und wendet darauf `unread_only`/`query` an; bei großen Postfächern fehlen sonst ältere Treffer (Vergleich mit dem Zähler aus `mail_overview`). `query` sucht in Betreff und Absender (z. B. `github.com`). Jede Mail liefert `local_id` und `subject`, beide werden für Mail-Operationen in `plan_create` gebraucht. Postfachnamen je Konto stehen in `mail_overview`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "account": { "type": "string" },
-                    "mailbox": { "type": "string", "default": "INBOX" },
+                    "account": { "type": "string", "description": "Kontoname aus mail_overview, z. B. iCloud" },
+                    "mailbox": { "type": "string", "default": "INBOX", "description": "Postfachname wie in mail_overview (je Konto verschieden, z. B. Archive/Archiv)" },
                     "unread_only": { "type": "boolean", "default": false },
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer", "default": 25 }
+                    "query": { "type": "string", "description": "Suchtext in Betreff und Absender" },
+                    "limit": { "type": "integer", "default": 25, "description": "Maximale Anzahl Treffer" },
+                    "scan_limit": { "type": "integer", "default": 150, "description": "Wie viele der neuesten Mails des Postfachs geprüft werden" }
                 }
             }
         },
@@ -383,13 +398,23 @@ fn raw_tool_definitions() -> Value {
         },
         {
             "name": "plan_create",
-            "description": "Erstellt einen geprüften Änderungsplan (z. B. notes_move, notes_create, notes_delete_empty_folder, mail_create_draft, photos_export, music_playlist_add). Führt NICHT direkt aus. Je nach Sicherheitsstufe des Profils ist der Plan sofort freigegeben (status `approved`, dann `plan_apply` aufrufen) oder wartet auf die Freigabe des Nutzers im Terminal (status `pending_approval`, dann dem Nutzer `macfly plan approve <plan_id>` nennen; die Freigabe führt den Plan sofort aus).",
+            "description": "Erstellt einen geprüften Änderungsplan; alle Änderungen an Notes, Mail, Reminders, Calendar, Photos, Music, Shortcuts und Dateien laufen nur hierüber. Führt NICHT direkt aus. Aufbau: {\"summary\": \"...\", \"operations\": [{\"action\": \"mail_move_batch\", ...}]}. Die Felder jeder Operation liefert `plan_schema` (Aktionen: notes_create, notes_create_folder, notes_append, notes_move, notes_move_folder_contents, notes_delete_empty_folder, mail_create_draft, mail_mark_read, mail_move, mail_move_batch, mail_flag, mail_save_attachments, reminders_create/complete/reschedule/move, calendar_create_event, photos_export, photos_import, music_playlist_add, shortcuts_run, files_trash). Mail-Operationen brauchen immer `local_id` UND `subject` aus `mail_list`; viele Mails gehören in EINE `mail_move_batch`-Operation. Je nach Sicherheitsstufe des Profils ist der Plan sofort freigegeben (status `approved`, dann `plan_apply` aufrufen) oder wartet auf die Freigabe des Nutzers im Terminal (status `pending_approval`, dann dem Nutzer `macfly plan approve <plan_id>` nennen; die Freigabe führt den Plan sofort aus). Pläne verfallen nach 15 Minuten.",
             "inputSchema": {
                 "type": "object",
                 "required": ["operations"],
                 "properties": {
                     "summary": { "type": "string" },
                     "operations": { "type": "array", "items": { "type": "object" } }
+                }
+            }
+        },
+        {
+            "name": "plan_schema",
+            "description": "Beschreibt die Operationen für `plan_create`: Felder mit Typ und Pflichtangabe, Risikostufe, Hinweise und ein vollständiges Beispiel je Aktion. Ohne `action` alle Operationen, mit `action` nur diese. Zuerst aufrufen, wenn du einen Plan baust.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "Optional: eine Aktion wie mail_move_batch" }
                 }
             }
         },
@@ -478,7 +503,10 @@ pub(crate) fn dispatch_tool(
                     .unwrap_or(false),
                 query: args.get("query").and_then(Value::as_str).map(String::from),
                 limit: args.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize,
-                scan_limit: 150,
+                scan_limit: args
+                    .get("scan_limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(150) as usize,
             };
             Ok(serde_json::to_value(mail.list(
                 profile_name,
@@ -615,6 +643,16 @@ pub(crate) fn dispatch_tool(
             let stored = store.create(profile_name, profile, proposal, 900)?;
             Ok(serde_json::to_value(stored.for_output())?)
         }
+        "plan_schema" => {
+            let action = args.get("action").and_then(Value::as_str);
+            macfly_core::plan_schema::schema_json(action).ok_or_else(|| {
+                MacflyError::PlanError(format!(
+                    "Unbekannte Aktion `{}`. Bekannt: {}",
+                    action.unwrap_or(""),
+                    macfly_core::plan_schema::action_names().join(", ")
+                ))
+            })
+        }
         "plan_inspect" => {
             let plan_id = args
                 .get("plan_id")
@@ -664,10 +702,21 @@ mod tests {
     }
 
     #[test]
+    fn instructions_explain_workflow_and_stay_compact() {
+        let text = server_instructions();
+        assert!(text.contains("plan_create"));
+        assert!(text.contains("plan_schema"));
+        assert!(text.contains("pending_approval"));
+        assert!(text.contains("mail_move_batch"));
+        assert!(text.contains("scan_limit"));
+        assert!(text.len() < 9_000, "instructions too long: {}", text.len());
+    }
+
+    #[test]
     fn mcp_tools_have_annotations_and_never_expose_approve() {
         let tools = tool_definitions();
         let arr = tools.as_array().expect("tools must be an array");
-        assert_eq!(arr.len(), 25);
+        assert_eq!(arr.len(), 26);
         for tool in arr {
             let name = tool["name"].as_str().unwrap();
             assert_ne!(name, "plan_approve");
