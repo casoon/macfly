@@ -18,6 +18,7 @@ use macfly_adapters::hygiene::HygieneAdapter;
 use macfly_adapters::index::SearchIndex;
 use macfly_adapters::mail::AttachmentQuery;
 use macfly_adapters::mail::{ListMailQuery, MailAdapter};
+use macfly_adapters::mail_rules;
 use macfly_adapters::music::MusicAdapter;
 use macfly_adapters::notes::{ListNotesQuery, NotesAdapter};
 use macfly_adapters::photos::PhotosAdapter;
@@ -291,6 +292,25 @@ enum NotesAction {
 }
 
 #[derive(Subcommand)]
+enum MailRulesAction {
+    /// Trockenlauf: zeigt je Regel die Trefferzahl, ändert nichts
+    Check {
+        /// Wie viele der neuesten Mails je Postfach geprüft werden
+        #[arg(long, default_value_t = 500)]
+        scan_limit: usize,
+    },
+    /// Legt aus den Treffern einen Verschiebeplan an (Freigabe: `macfly plan approve`)
+    Plan {
+        /// Wie viele der neuesten Mails je Postfach geprüft werden
+        #[arg(long, default_value_t = 500)]
+        scan_limit: usize,
+        /// Wie lange der Plan zur Freigabe bereitliegt (Tage)
+        #[arg(long, default_value_t = 7)]
+        ttl_days: u64,
+    },
+}
+
+#[derive(Subcommand)]
 enum MailAction {
     /// Übersicht über Accounts, Postfächer (Ungelesen) und Apple-Mail-Signaturen
     Overview,
@@ -344,6 +364,11 @@ enum MailAction {
     },
     /// Zeigt die direkt in Apple Mail gepflegten Signaturen/Footer
     Signatures,
+    /// Sortierregeln aus `mail.rules` des Profils anwenden (verschiebt nie selbst, nur per Plan)
+    Rules {
+        #[command(subcommand)]
+        action: MailRulesAction,
+    },
     /// Listet E-Mails (Default: INBOX)
     List {
         #[arg(long)]
@@ -354,6 +379,9 @@ enum MailAction {
         unread: bool,
         #[arg(long, default_value_t = 25)]
         limit: usize,
+        /// Wie viele der neuesten Mails des Postfachs geprüft werden
+        #[arg(long, default_value_t = 150)]
+        scan_limit: usize,
     },
     /// Sucht E-Mails nach Betreff oder Absender
     Search {
@@ -364,6 +392,9 @@ enum MailAction {
         mailbox: String,
         #[arg(long, default_value_t = 25)]
         limit: usize,
+        /// Wie viele der neuesten Mails des Postfachs geprüft werden
+        #[arg(long, default_value_t = 250)]
+        scan_limit: usize,
     },
     /// Liest eine einzelne E-Mail per local_id (DLP-redaktiert & untrusted-markiert)
     Read {
@@ -841,6 +872,8 @@ enum ScheduleTask {
     DailyBrief,
     WeeklyReview,
     NotesAudit,
+    /// Legt täglich einen Verschiebeplan aus `mail.rules` an (Freigabe bleibt bei dir)
+    MailTriage,
 }
 
 #[derive(Subcommand)]
@@ -1633,6 +1666,62 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
             emit_plan(cli, &plan)?;
             Ok(())
         }
+        MailAction::Rules { action } => {
+            let (scan_limit, ttl_days, create_plan) = match action {
+                MailRulesAction::Check { scan_limit } => (*scan_limit, 0, false),
+                MailRulesAction::Plan {
+                    scan_limit,
+                    ttl_days,
+                } => (*scan_limit, *ttl_days, true),
+            };
+            let out = mail_rules::evaluate(&adapter, profile_name, profile, scan_limit)?;
+            let total: usize = out.hits.iter().map(|h| h.messages.len()).sum();
+            if !create_plan {
+                if !matches!(cli.format, OutputFormat::Pretty) {
+                    return emit_json(cli.format, &out);
+                }
+                for (acc, mb, n) in &out.scanned {
+                    println!("{acc} / {mb}: {n} Mails geprüft");
+                }
+                for r in &out.rules {
+                    let note = if r.target_missing {
+                        "  (Zielpostfach fehlt, übersprungen)"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "  {:>4}  {}  {} → {}{}",
+                        r.matched, r.rule, r.from_mailbox, r.to_mailbox, note
+                    );
+                }
+                println!("Gesamt: {total} Mails würden verschoben (nichts geändert).");
+                return Ok(());
+            }
+            if total == 0 {
+                match cli.format {
+                    OutputFormat::Pretty => {
+                        println!("Keine Mails treffen eine Regel, kein Plan nötig.")
+                    }
+                    _ => emit_json(
+                        cli.format,
+                        &serde_json::json!({ "ok": true, "matched": 0, "plan": null }),
+                    )?,
+                }
+                return Ok(());
+            }
+            let store = PlanStore::default_store();
+            let proposal = PlanProposal {
+                schema_version: "1.0".to_string(),
+                summary: Some(format!(
+                    "Mail-Regeln: {total} Mail(s) in {} Ordner verschieben",
+                    out.hits.len()
+                )),
+                operations: mail_rules::to_operations(&out.hits),
+            };
+            let plan = store.create(profile_name, profile, proposal, ttl_days * 86_400)?;
+            emit_plan(cli, &plan)?;
+            Ok(())
+        }
         MailAction::Overview => {
             let ov = adapter.overview(profile_name, profile)?;
             match cli.format {
@@ -1660,6 +1749,7 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
             mailbox,
             unread,
             limit,
+            scan_limit,
         } => {
             let res = adapter.list(
                 profile_name,
@@ -1670,7 +1760,7 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
                     unread_only: *unread,
                     query: None,
                     limit: *limit,
-                    scan_limit: 150,
+                    scan_limit: *scan_limit,
                 },
             )?;
             print_mail_list(cli.format, &res)
@@ -1680,6 +1770,7 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
             account,
             mailbox,
             limit,
+            scan_limit,
         } => {
             let res = adapter.list(
                 profile_name,
@@ -1690,7 +1781,7 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
                     unread_only: false,
                     query: Some(query.clone()),
                     limit: *limit,
-                    scan_limit: 250,
+                    scan_limit: *scan_limit,
                 },
             )?;
             print_mail_list(cli.format, &res)
@@ -2977,6 +3068,15 @@ fn handle_schedule(cli: &Cli, action: &ScheduleAction) -> Result<(), MacflyError
                     "json".to_string(),
                     "context".to_string(),
                     "weekly-review".to_string(),
+                ],
+                ScheduleTask::MailTriage => vec![
+                    "--profile".to_string(),
+                    profile_name.to_string(),
+                    "--format".to_string(),
+                    "json".to_string(),
+                    "mail".to_string(),
+                    "rules".to_string(),
+                    "plan".to_string(),
                 ],
                 ScheduleTask::NotesAudit => vec![
                     "--profile".to_string(),

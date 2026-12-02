@@ -222,6 +222,39 @@ pub struct MailScopeConfig {
     /// Single Point of Truth für Footer/Signaturen: direkt aus Apple Mail beziehen.
     #[serde(default)]
     pub signature: MailSignatureConfig,
+    /// Regeln für `macfly mail rules`: Mails nach Absender/Betreff/Alter in Ordner verschieben (nur per Plan).
+    #[serde(default)]
+    pub rules: Vec<MailRule>,
+}
+
+/// Eine Sortierregel. Kriterien sind UND-verknüpft; innerhalb von `sender_contains`
+/// bzw. `subject_contains` genügt ein Treffer. Mindestens ein Kriterium ist Pflicht.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailRule {
+    pub name: String,
+    pub account: String,
+    /// Quellpostfach (Default: INBOX).
+    #[serde(default = "default_inbox")]
+    pub mailbox: String,
+    /// Absender enthält einen dieser Texte (ohne Groß-/Kleinschreibung).
+    #[serde(default)]
+    pub sender_contains: Vec<String>,
+    /// Betreff enthält einen dieser Texte (ohne Groß-/Kleinschreibung).
+    #[serde(default)]
+    pub subject_contains: Vec<String>,
+    /// Nur Mails, die mindestens so viele Tage alt sind.
+    #[serde(default)]
+    pub older_than_days: Option<u64>,
+    /// Nur bereits gelesene Mails.
+    #[serde(default)]
+    pub only_read: bool,
+    /// Zielpostfach im selben Konto (muss existieren).
+    pub move_to: String,
+}
+
+fn default_inbox() -> String {
+    "INBOX".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

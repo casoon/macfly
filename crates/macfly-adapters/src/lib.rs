@@ -6,6 +6,7 @@ pub mod hygiene;
 pub mod index;
 pub mod jxa;
 pub mod mail;
+pub mod mail_rules;
 pub mod music;
 pub mod notes;
 pub mod photos;

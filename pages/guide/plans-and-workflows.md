@@ -216,6 +216,35 @@ authentication dialog and accepts any of the three; the plan is recorded as
 > attachments never overwrite a file (a number is appended) and the journal records a
 > SHA-256 for each one. The target folder follows `export.allow_dirs`.
 
+#### Sorting rules
+
+Rules in the profile (`mail.rules` in `config.json`) sort a mailbox the same way, every
+time. They never move anything themselves: `mail rules check` only counts, and
+`mail rules plan` turns the hits into a `mail_move_batch` plan that you approve.
+
+```json
+"mail": {
+  "rules": [
+    { "name": "github", "account": "iCloud",
+      "sender_contains": ["@github.com"], "move_to": "Notifications" },
+    { "name": "old-releases", "account": "iCloud",
+      "sender_contains": ["@crates.io", "@npmjs.com"],
+      "older_than_days": 30, "only_read": true, "move_to": "Archive" }
+  ]
+}
+```
+
+- Criteria are combined with AND (`sender_contains`, `subject_contains`, `older_than_days`,
+  `only_read`); inside a list one match is enough. At least one criterion is required.
+- The first matching rule wins. Flagged mails are never moved.
+- The target mailbox must already exist in the same account; rules for a missing target
+  are skipped and reported. MacFly does not create mailboxes.
+- `--scan-limit` (default 500) sets how many of the newest mails per mailbox are checked.
+  Large mailboxes take longer; raise `script_timeout_secs` if a scan times out.
+- `macfly schedule install --name mail-triage --task mail-triage` prepares a plan every
+  day (default 07:30). The plan waits seven days for your approval and needs the Mac to
+  be on at that time.
+
 ### Reminders and Calendar
 
 ```json
