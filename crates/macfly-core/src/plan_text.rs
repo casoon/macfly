@@ -317,6 +317,13 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
             },
             Vec::new(),
         ),
+        PlanOperation::MailCreateMailbox { account, name } => (
+            match lang {
+                Lang::De => format!("Mail-Ordner '{name}' in '{account}' anlegen"),
+                Lang::En => format!("Create mail folder '{name}' in '{account}'"),
+            },
+            Vec::new(),
+        ),
         PlanOperation::MailFlag {
             messages, flagged, ..
         } => (

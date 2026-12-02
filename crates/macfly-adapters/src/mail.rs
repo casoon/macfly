@@ -603,6 +603,11 @@ impl MailAdapter {
                 "messages": messages,
                 "flagged": flagged,
             }),
+            PlanOperation::MailCreateMailbox { account, name } => serde_json::json!({
+                "action": "mail_create_mailbox",
+                "account": account,
+                "name": name,
+            }),
             PlanOperation::MailMoveBatch {
                 account,
                 from_mailbox,

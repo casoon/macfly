@@ -99,6 +99,8 @@ pub enum PlanOperation {
         messages: Vec<MailRef>,
         flagged: bool,
     },
+    /// Legt ein neues Postfach (Ordner) im Konto an; ein vorhandenes bleibt unberührt.
+    MailCreateMailbox { account: String, name: String },
     /// Verschiebt mehrere Mails eines Postfachs in ein anderes (eine Operation statt vieler).
     MailMoveBatch {
         account: String,
@@ -380,6 +382,7 @@ pub const ACTION_RISKS: &[(&str, RiskLevel)] = &[
     ("reminders_create", RiskLevel::Low),
     ("music_playlist_add", RiskLevel::Low),
     ("mail_flag", RiskLevel::Low),
+    ("mail_create_mailbox", RiskLevel::Low),
     ("reminders_complete", RiskLevel::Low),
     ("reminders_reschedule", RiskLevel::Low),
     ("calendar_create_event", RiskLevel::Low),
@@ -438,6 +441,7 @@ impl PlanOperation {
             | Self::RemindersCreate { .. }
             | Self::MusicPlaylistAdd { .. }
             | Self::MailFlag { .. }
+            | Self::MailCreateMailbox { .. }
             | Self::RemindersComplete { .. }
             | Self::RemindersReschedule { .. }
             | Self::CalendarCreateEvent { .. } => RiskLevel::Low,
@@ -783,6 +787,9 @@ impl PlanOperation {
                 "[music.playlist_add] {} Titel → Playlist '{playlist}'",
                 track_ids.len()
             ),
+            Self::MailCreateMailbox { account, name } => {
+                format!("[mail.create_mailbox] Neues Postfach '{name}' in '{account}'")
+            }
             Self::MailFlag {
                 messages, flagged, ..
             } => format!(
@@ -1016,6 +1023,23 @@ impl PlanOperation {
                         "music.playlist_add benötigt Playlist-Namen und mindestens eine Track-ID"
                             .to_string(),
                     ));
+                }
+            }
+            Self::MailCreateMailbox { account, name } => {
+                if name.trim().is_empty() || name.contains('/') {
+                    return Err(MacflyError::PlanError(
+                        "mail.create_mailbox benötigt einen Namen ohne '/'".to_string(),
+                    ));
+                }
+                if !profile.mail.is_account_allowed(account) {
+                    return Err(MacflyError::ScopeDenied(format!(
+                        "Mail-Account '{account}' ist im Profil '{profile_name}' nicht freigegeben"
+                    )));
+                }
+                if !profile.mail.is_mailbox_allowed(name) {
+                    return Err(MacflyError::ScopeDenied(format!(
+                        "Postfach '{name}' ist im Profil '{profile_name}' gesperrt"
+                    )));
                 }
             }
             Self::MailFlag {
@@ -1567,6 +1591,31 @@ mod tests {
         .unwrap();
         let err = check(old).unwrap_err().to_string();
         assert!(err.contains("Betreff"));
+    }
+
+    #[test]
+    fn create_mailbox_validates_name_and_scope() {
+        let mut profile = ProfileConfig::default();
+        let make = |name: &str| PlanOperation::MailCreateMailbox {
+            account: "iCloud".to_string(),
+            name: name.to_string(),
+        };
+        assert!(
+            make("Benachrichtigungen")
+                .validate_against_profile("p", &profile)
+                .is_ok()
+        );
+        assert!(make("").validate_against_profile("p", &profile).is_err());
+        assert!(make("a/b").validate_against_profile("p", &profile).is_err());
+        assert_eq!(make("X").risk_level(), RiskLevel::Low);
+        profile.mail.deny_mailboxes = vec!["Privat".to_string()];
+        assert!(
+            make("privat")
+                .validate_against_profile("p", &profile)
+                .is_err()
+        );
+        profile.mail.allow_accounts = vec!["Google".to_string()];
+        assert!(make("X").validate_against_profile("p", &profile).is_err());
     }
 
     #[test]

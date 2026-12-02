@@ -160,6 +160,31 @@ function checkSubject(msg, expected, id) {
     });
   }
 
+  if (action === "mail_create_mailbox") {
+    const accounts = Mail.accounts();
+    const accNeedle = String(input.account).toLowerCase();
+    let account = null;
+    for (let i = 0; i < accounts.length; i++) {
+      if (String(accounts[i].name()).toLowerCase() === accNeedle) account = accounts[i];
+    }
+    if (!account) throw new Error("Konto nicht gefunden: " + input.account);
+    const needle = String(input.name).toLowerCase();
+    const mbs = account.mailboxes();
+    for (let j = 0; j < mbs.length; j++) {
+      if (String(mbs[j].name()).toLowerCase() === needle) {
+        return JSON.stringify({
+          ok: true,
+          detail: "Postfach '" + input.name + "' existiert bereits in " + input.account,
+        });
+      }
+    }
+    account.mailboxes.push(Mail.Mailbox({ name: String(input.name) }));
+    return JSON.stringify({
+      ok: true,
+      detail: "Postfach '" + input.name + "' in " + input.account + " angelegt",
+    });
+  }
+
   if (action === "mail_flag") {
     const found = findMailbox(Mail, input.account, input.mailbox);
     let done = 0;

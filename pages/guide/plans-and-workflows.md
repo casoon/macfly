@@ -42,7 +42,7 @@ Each profile has a `preset` that decides which plans run without asking you.
 | Preset | Runs automatically | Needs your approval |
 |---|---|---|
 | `strict` | nothing | every change |
-| `balanced` (default) | `notes_create`, `notes_create_folder`, `mail_create_draft`, `mail_mark_read`, `mail_flag`, `reminders_create`, `reminders_complete`, `reminders_reschedule`, `calendar_create_event`, `music_playlist_add` — up to 5 operations per plan | `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `mail_move_batch`, `mail_save_attachments`, `reminders_move`, `photos_export`, `photos_import`, `files_trash`, `shortcuts_run`, and any plan with more than 5 operations |
+| `balanced` (default) | `notes_create`, `notes_create_folder`, `mail_create_draft`, `mail_create_mailbox`, `mail_mark_read`, `mail_flag`, `reminders_create`, `reminders_complete`, `reminders_reschedule`, `calendar_create_event`, `music_playlist_add` — up to 5 operations per plan | `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `mail_move_batch`, `mail_save_attachments`, `reminders_move`, `photos_export`, `photos_import`, `files_trash`, `shortcuts_run`, and any plan with more than 5 operations |
 | `open` | additionally `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `mail_move_batch`, `mail_save_attachments`, `reminders_move`, `photos_export` — in any number | `photos_import`, `files_trash`, `shortcuts_run` |
 
 In every preset, scope rules (`deny_folders`, `deny_mailboxes`, allowlists) and
@@ -238,7 +238,7 @@ time. They never move anything themselves: `mail rules check` only counts, and
   `only_read`); inside a list one match is enough. At least one criterion is required.
 - The first matching rule wins. Flagged mails are never moved.
 - The target mailbox must already exist in the same account; rules for a missing target
-  are skipped and reported. MacFly does not create mailboxes.
+  are skipped and reported. Create it first with a `mail_create_mailbox` plan.
 - `--scan-limit` (default 500) sets how many of the newest mails per mailbox are checked.
   Large mailboxes take longer; raise `script_timeout_secs` if a scan times out.
 - `macfly schedule install --name mail-triage --task mail-triage` prepares a plan every

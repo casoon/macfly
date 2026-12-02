@@ -121,6 +121,7 @@ pub fn apply_approved_plan(
             | PlanOperation::MailMarkRead { .. }
             | PlanOperation::MailMove { .. }
             | PlanOperation::MailFlag { .. }
+            | PlanOperation::MailCreateMailbox { .. }
             | PlanOperation::MailMoveBatch { .. }
             | PlanOperation::MailSaveAttachments { .. } => mail.execute_operation(profile, op),
             PlanOperation::ShortcutsRun { name, input } => {

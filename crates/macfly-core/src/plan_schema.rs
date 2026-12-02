@@ -255,6 +255,22 @@ pub const ACTION_DOCS: &[ActionDoc] = &[
         example: r#"{"action":"mail_move_batch","account":"iCloud","from_mailbox":"INBOX","to_mailbox":"Archive","messages":[{"local_id":"122193","subject":"Invoice 2026-11"},{"local_id":"122192","subject":"[repo] Run failed: CI"}]}"#,
     },
     ActionDoc {
+        action: "mail_create_mailbox",
+        app: "Mail",
+        summary: "Create a mailbox (folder) in a mail account.",
+        tips: "Idempotent: an existing mailbox of that name is left alone. Top level only (no `/` in the name). Create the target first, then move mails into it with `mail_move_batch` in a later plan.",
+        fields: &[
+            f(
+                "account",
+                "string",
+                true,
+                "Mail account name from `mail_overview`",
+            ),
+            f("name", "string", true, "Name of the new mailbox"),
+        ],
+        example: r#"{"action":"mail_create_mailbox","account":"iCloud","name":"Notifications"}"#,
+    },
+    ActionDoc {
         action: "mail_flag",
         app: "Mail",
         summary: "Flag or unflag several mails.",
