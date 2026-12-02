@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-02
+
 ### Fixed
 
 - **Photos:** `photos_import` with `--album` now creates the album under the requested name instead of "Neues Album".
