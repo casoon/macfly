@@ -50,6 +50,8 @@ agents (or shell workflows) and your personal macOS data:
   pipelines between Apple apps and Markdown, CSV, JSON, JSONL, and HTML.
 - **[Cleaning Up Apple Notes](/macfly/docs/guide/cleaning-up-notes/):**
   Structure-agnostic 4-phase field guide & real-world Apple Notes edge cases.
+- **[Tidying a Mail Inbox](/macfly/docs/guide/cleaning-up-mail/):**
+  Sorting rules, reviewed batches, trusted daily runs, and agent-assisted setup.
 - **[Apple Shortcuts & Automation](/macfly/docs/guide/shortcuts/):**
   Allowlist-gated `shortcuts run` for Focus modes, HomeKit scenes, and App Intents.
 - **[Apple Music](/macfly/docs/guide/music/):**

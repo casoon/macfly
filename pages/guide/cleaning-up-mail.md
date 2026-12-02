@@ -1,0 +1,134 @@
+---
+title: Tidying a Mail Inbox
+description: Field guide for sorting a crowded Apple Mail inbox with rules, trusting a reviewed rule set for scheduled runs, and letting an agent (Claude, Codex) prepare it.
+order: 4
+---
+
+A busy inbox is mostly notifications and newsletters. This guide walks through the
+workflow that works in practice: measure first, write a few conservative rules, apply
+them in reviewed batches, and only then let a daily job repeat them. Mails are only ever
+**moved**, never deleted, so every step can be undone by moving them back.
+
+## 1. Measure before touching anything
+
+```bash
+macfly mail overview                       # unread counts per mailbox
+macfly mail list --account iCloud --scan-limit 600
+macfly mail search --query "github" --scan-limit 600
+```
+
+`--scan-limit` sets how many of the newest mails are read per mailbox (defaults: list 150,
+search 250). Group the result by sender to see which few senders cause most of the
+noise; that is where rules pay off. Very large scans can hit `script_timeout_secs`
+(45 s) — stay at or below ~600 mails or raise the timeout.
+
+## 2. Create the target folders
+
+Rules only move into folders that already exist. Create them with a plan; the operation
+is low risk and idempotent:
+
+```json
+{"operations": [
+  {"action": "mail_create_mailbox", "account": "iCloud", "name": "Notifications"},
+  {"action": "mail_create_mailbox", "account": "iCloud", "name": "Newsletter"}
+]}
+```
+
+```bash
+macfly plan create --stdin < folders.json
+macfly plan inspect <plan-id>
+macfly plan approve <plan-id>
+macfly plan apply <plan-id>
+```
+
+Use the built-in `Archive` folder for archiving instead of creating your own.
+
+## 3. Write demo rules
+
+Start with what you are sure about. Put the exceptions that need your attention into
+`subject_excludes` so they stay in the inbox:
+
+```json
+"mail": {
+  "rules": [
+    { "name": "github", "account": "iCloud",
+      "sender_contains": ["@github.com"],
+      "subject_excludes": ["Action required", "Deployment review", "failed"],
+      "move_to": "Notifications" },
+    { "name": "releases", "account": "iCloud",
+      "sender_contains": ["@crates.io", "@npmjs.com", "@pypi.org"],
+      "move_to": "Notifications" },
+    { "name": "newsletters", "account": "iCloud",
+      "sender_contains": ["substack.com", "medium.com", "beehiiv.com"],
+      "move_to": "Newsletter" },
+    { "name": "notifications-after-30-days", "account": "iCloud",
+      "mailbox": "Notifications", "older_than_days": 30, "only_read": true,
+      "move_to": "Archive" }
+  ]
+}
+```
+
+The first matching rule wins and flagged mails are never moved. Full rule reference:
+[Plans & workflows → Sorting rules](/macfly/docs/guide/plans-and-workflows/#sorting-rules).
+
+## 4. Dry run, then apply in batches
+
+```bash
+macfly mail rules check --scan-limit 600   # hits per rule, nothing changes
+macfly mail rules plan                      # creates a mail_move_batch plan
+macfly plan inspect <plan-id>               # read the exact mails before approving
+macfly plan approve <plan-id>               # terminal + code; Touch ID if enabled
+macfly plan apply <plan-id>
+```
+
+Check again afterwards: older mails that were outside the scan window show up as new
+hits, so a second round is normal. If the count of an unexpected rule is high, refine the
+rule (more `subject_excludes`) before approving; a changed rule only affects new plans.
+
+## 5. Trust the reviewed rule set and schedule it
+
+When the rules behave, record them once as trusted. This must happen in a terminal and
+needs a typed confirmation code, so an agent cannot do it for you:
+
+```bash
+macfly mail rules trust                    # shows the rules and hits, asks for the code
+macfly schedule install --name mail-triage --task mail-triage   # daily 07:30
+```
+
+From now on `macfly mail rules run` (and the daily job) approves and applies its own plans
+while the rule hash matches, up to `--max-mails` (default 200) per run. Editing any rule
+invalidates the trust; `macfly mail rules trust --revoke` withdraws it. Without trust the
+job only prepares a plan that waits seven days for your approval. Every applied plan is
+recorded in the audit journal.
+
+## 6. Let an agent set it up
+
+Claude, Codex or any MCP client can do the analysis and drafting; you keep the decisions.
+A prompt that works:
+
+> Use macfly to tidy my iCloud inbox. Read-only first: run `mail overview` and a
+> `--scan-limit 600` listing, group the unread mails by sender and propose conservative
+> `mail.rules` with `subject_excludes` for anything that needs action. Create the
+> missing target folders with a `mail_create_mailbox` plan and show me the rules before
+> writing them to the config. Then run `mail rules check` and create the plan with
+> `mail rules plan`. Do not approve anything — I approve in the terminal.
+
+What an agent can and cannot do here:
+
+| Step | Agent | You |
+|---|---|---|
+| Overview, listing, grouping by sender | yes | |
+| Draft rules, run `mail rules check`, create plans | yes | review |
+| Approve and apply a plan | no (needs terminal + code) | yes |
+| `mail rules trust`, installing the schedule | no | yes |
+
+## Pitfalls seen in practice
+
+- **Timeouts on big batches:** moves are batched into a single Mail call and the timeout
+  scales with the batch size; scans of ~2000 mails can still exceed 45 s.
+- **Mail is busy:** while Mail processes an approved batch, other macfly calls may time
+  out. Wait for the plan to finish and retry.
+- **Unread counts lag:** `mail overview` can trail behind a large move; trust the hit
+  count of `mail rules check`.
+- **Stale plans:** unapproved plans expire after their TTL (7 days for rule plans) and are
+  never applied on their own.

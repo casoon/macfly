@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Mail:** sorting rules in the profile (`mail.rules`: sender, subject, age, read state → target mailbox). `subject_excludes` keeps mails that need attention in place. `macfly mail rules check` counts the hits, `macfly mail rules plan` creates a `mail_move_batch` plan for approval, and `macfly schedule install --task mail-triage` runs the rules daily. Nothing moves without approval unless you trust the rule set once with `macfly mail rules trust` (terminal only, hash-bound, capped at `--max-mails`, revoke with `--revoke`); then `macfly mail rules run` and the daily `mail-triage` job apply the plans themselves. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#sorting-rules).
 - **Plans:** the new `mail_create_mailbox` operation creates a mail folder in an account (low risk, runs without approval at the default level; an existing folder is left alone).
+- **Docs:** new guide [Tidying a Mail Inbox](https://casoon.github.io/macfly/docs/guide/cleaning-up-mail/) with demo rules, the review/trust/schedule workflow and an agent prompt.
 - **Mail:** `mail_move_batch` and `mail_flag` scale their timeout with the number of mails, so large batches no longer stop halfway at the 45-second default.
 - **CLI:** `macfly mail list` and `macfly mail search` accept `--scan-limit` to check more than the newest 150 (list) or 250 (search) mails of a mailbox.
 
