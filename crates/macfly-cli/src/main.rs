@@ -884,7 +884,8 @@ struct DoctorReport {
 /// Leitet den Aufruf an den Broker weiter, wenn `--broker` oder `MACFLY_BROKER` gesetzt ist.
 fn forward_to_broker() -> Option<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("broker") {
+    // `broker` selbst und `mcp` (der MCP-Server leitet seine Werkzeug-Aufrufe selbst weiter) bleiben lokal.
+    if matches!(args.first().map(String::as_str), Some("broker" | "mcp")) {
         return None;
     }
     let socket = broker::client_socket(&args)?;
@@ -963,6 +964,10 @@ fn run(cli: &Cli) -> Result<(), MacflyError> {
         Commands::Policy => handle_policy(cli),
         Commands::History { limit } => handle_history(cli, *limit),
         Commands::Mcp => {
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            if let Some(socket) = broker::client_socket(&args) {
+                return mcp::run_mcp_server_via_broker(&socket);
+            }
             let (cfg, _, _) = Config::load_or_default(cli.config.as_deref())?;
             let (profile_name, profile) = cfg.profile(cli.profile.as_deref())?;
             mcp::run_mcp_server(&cfg, profile_name, profile)
