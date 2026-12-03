@@ -99,6 +99,9 @@ struct RawMailReadResponse {
     body: Option<String>,
 }
 
+/// Mails pro `Mail.move`-Aufruf; größere Stapel werden in Blöcken ausgeführt.
+const MOVE_CHUNK: usize = 10;
+
 #[derive(Debug, Deserialize)]
 struct RawMutateResponse {
     ok: bool,
@@ -671,7 +674,34 @@ impl MailAdapter {
             }
         };
 
-        // Verschieben und Markieren dauern pro Mail ~1 s: große Stapel brauchen mehr als das Standard-Timeout.
+        // Große Stapel an Mail.move hängen bei großen Postfächern (Timeouts): in Blöcken zu je
+        // MOVE_CHUNK Mails ausführen, jeder Block mit eigenem Timeout.
+        if let Some(messages) = payload.get("messages").and_then(|m| m.as_array()) {
+            if matches!(op, PlanOperation::MailMoveBatch { .. }) && messages.len() > MOVE_CHUNK {
+                let timeout = self.timeout_secs.max(30 + MOVE_CHUNK as u64 * 3);
+                let mut details = Vec::new();
+                for (i, chunk) in messages.chunks(MOVE_CHUNK).enumerate() {
+                    let mut part = payload.clone();
+                    part["messages"] = serde_json::Value::Array(chunk.to_vec());
+                    let res: RawMutateResponse =
+                        run_jxa("Apple Mail", SCRIPT_MUTATE, &part, timeout).map_err(|e| {
+                            MacflyError::ScriptError(format!(
+                                "Block {} von {} fehlgeschlagen nach {} Mail(s): {e}",
+                                i + 1,
+                                messages.len().div_ceil(MOVE_CHUNK),
+                                i * MOVE_CHUNK
+                            ))
+                        })?;
+                    if !res.ok {
+                        return Err(MacflyError::ScriptError(res.detail));
+                    }
+                    details.push(res.detail);
+                }
+                return Ok(details.join("\n"));
+            }
+        }
+
+        // Verschieben und Markieren dauern pro Mail mehrere Sekunden: große Stapel brauchen mehr als das Standard-Timeout.
         let batch = match op {
             PlanOperation::MailMoveBatch { messages, .. }
             | PlanOperation::MailFlag { messages, .. } => messages.len() as u64,

@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Mail:** `macfly mail rules undo [--plan <id>]` creates a normal `mail_move_batch` plan that moves the mails of the last (or given) rules run back. It needs the usual approval; trusted auto-approval never applies to it.
 - **Plans:** the new `mail_create_mailbox` operation creates a mail folder in an account (low risk, runs without approval at the default level; an existing folder is left alone).
 - **Docs:** new guide [Tidying a Mail Inbox](https://casoon.github.io/macfly/docs/guide/cleaning-up-mail/) with demo rules, the review/trust/schedule workflow and an agent prompt.
+- **Mail:** `mail_move_batch` runs in blocks of 10 mails with a timeout per block, so large moves no longer time out as a whole in big mailboxes; a failing block reports how many mails were moved before it.
 - **Mail:** `mail_move_batch` and `mail_flag` scale their timeout with the number of mails, so large batches no longer stop halfway at the 45-second default.
 - **CLI:** `macfly mail list` and `macfly mail search` accept `--scan-limit` to check more than the newest 150 (list) or 250 (search) mails of a mailbox.
 
