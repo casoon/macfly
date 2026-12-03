@@ -10,6 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **MCP:** the server sends an introduction with the handshake (flow, rules, typical tasks, list of plan operations), and the new `plan_schema` tool plus `macfly plan schema [action]` describe the fields, risk and an example of every plan operation. `SKILL.md` now carries the same reference. Details: [MCP & agents](https://casoon.github.io/macfly/docs/guide/mcp-and-agents/).
 - **MCP:** `mail_list` accepts `scan_limit`, and its description now says that only the newest mails of a mailbox are scanned.
 
+### Changed
+
+- **Pages:** the project site uses the current shared theme (0.22.0).
+
+
 ## [0.12.0] - 2026-12-02
 
 ### Added
