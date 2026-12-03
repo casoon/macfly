@@ -18,6 +18,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Mail:** `mail_move_batch` runs in blocks of 10 mails with a timeout per block, so large moves no longer time out as a whole in big mailboxes; a failing block reports how many mails were moved before it.
 - **Mail:** `mail_move_batch` and `mail_flag` scale their timeout with the number of mails, so large batches no longer stop halfway at the 45-second default.
 - **CLI:** `macfly mail list` and `macfly mail search` accept `--scan-limit` to check more than the newest 150 (list) or 250 (search) mails of a mailbox.
+- **Mail:** the rules scan reads whole property columns (subject, sender, read state, flag, date) in one Apple Event each instead of five events per mail, so scanning thousands of mails of a 40,000-mail INBOX takes seconds. Message IDs and `List-Unsubscribe` headers are fetched one by one only for mails that can match a rule.
+- **Mail:** new `mail.pacing` settings (`enabled`, `max_load_per_core`, `max_probe_secs`, `max_wait_secs`, `pause_between_blocks_secs`). Before every rules scan and every block of 10 moves macfly waits until the Mac and Mail are responsive and pauses between blocks; if Mail stays busy it stops with "Mail busy, try again later" and exit code 0, so scheduled runs do not fail. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#sorting-rules).
+- **CLI:** `mail rules check/plan/run` and `plan apply` show progress on stderr: a bar with block x/y and mails moved/total plus a status line (working / paused: Mac busy) on a terminal, plain lines otherwise and with `--format json` or `agent`.
+- **Docs:** the guide [Tidying a Mail Inbox](https://casoon.github.io/macfly/docs/guide/cleaning-up-mail/) has a section on large mailboxes (why Mail is slow, pacing, sender rules first, then an age rule).
+
+### Changed
+
+- **Mail:** the default `--scan-limit` of `mail rules check/plan/run` is 5000 (was 500).
 
 ## [0.13.0] - 2026-12-02
 

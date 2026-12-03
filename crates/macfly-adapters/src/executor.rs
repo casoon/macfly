@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::calendar::{CalendarAdapter, RemindersAdapter};
 use crate::hygiene::HygieneAdapter;
-use crate::mail::MailAdapter;
+use crate::mail::{MOVE_CHUNK, MailAdapter, MailProgress};
 use crate::music::MusicAdapter;
 use crate::notes::NotesAdapter;
 use crate::photos::PhotosAdapter;
@@ -27,6 +27,17 @@ pub struct ApplyReport {
     pub results: Vec<String>,
 }
 
+/// Mails und Blöcke aller `mail_move_batch`-Operationen (für Fortschrittsanzeigen).
+pub fn move_totals(ops: &[PlanOperation]) -> (usize, usize) {
+    ops.iter().fold((0, 0), |(mails, blocks), op| match op {
+        PlanOperation::MailMoveBatch { messages, .. } => (
+            mails + messages.len(),
+            blocks + messages.len().div_ceil(MOVE_CHUNK),
+        ),
+        _ => (mails, blocks),
+    })
+}
+
 pub fn apply_approved_plan(
     store: &PlanStore,
     journal: &AuditJournal,
@@ -35,6 +46,31 @@ pub fn apply_approved_plan(
     profile: &ProfileConfig,
     timeout_secs: u64,
     resume: bool,
+) -> Result<ApplyReport, MacflyError> {
+    apply_approved_plan_with_progress(
+        store,
+        journal,
+        plan_id,
+        profile_name,
+        profile,
+        timeout_secs,
+        resume,
+        &|_| {},
+    )
+}
+
+/// Wie `apply_approved_plan`; `on_progress` meldet Verschiebe-Blöcke (über alle Operationen des
+/// Plans gezählt) und Pausen wegen Auslastung.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_approved_plan_with_progress(
+    store: &PlanStore,
+    journal: &AuditJournal,
+    plan_id: &str,
+    profile_name: &str,
+    profile: &ProfileConfig,
+    timeout_secs: u64,
+    resume: bool,
+    on_progress: &dyn Fn(MailProgress),
 ) -> Result<ApplyReport, MacflyError> {
     let _lock = store.acquire_lock(plan_id)?;
     let mut plan: StoredPlan = store.load(plan_id)?;
@@ -101,6 +137,16 @@ pub fn apply_approved_plan(
     let mut succeeded_count = already_done.len();
     let mut results = Vec::new();
 
+    let pending_ops: Vec<PlanOperation> = plan
+        .operations
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !already_done.contains(i))
+        .map(|(_, op)| op.clone())
+        .collect();
+    let (plan_mails, plan_blocks) = move_totals(&pending_ops);
+    let (mut mails_before, mut blocks_before) = (0usize, 0usize);
+
     for (idx, op) in plan.operations.clone().iter().enumerate() {
         if already_done.contains(&idx) {
             skipped_count += 1;
@@ -123,7 +169,17 @@ pub fn apply_approved_plan(
             | PlanOperation::MailFlag { .. }
             | PlanOperation::MailCreateMailbox { .. }
             | PlanOperation::MailMoveBatch { .. }
-            | PlanOperation::MailSaveAttachments { .. } => mail.execute_operation(profile, op),
+            | PlanOperation::MailSaveAttachments { .. } => {
+                mail.execute_operation_with(profile, op, &|e| match e {
+                    MailProgress::Moved { block, moved, .. } => on_progress(MailProgress::Moved {
+                        block: blocks_before + block,
+                        blocks: plan_blocks,
+                        moved: mails_before + moved,
+                        total: plan_mails,
+                    }),
+                    other => on_progress(other),
+                })
+            }
             PlanOperation::ShortcutsRun { name, input } => {
                 shortcuts.run(profile_name, profile, name, input.as_deref())
             }
@@ -141,6 +197,9 @@ pub fn apply_approved_plan(
 
         match outcome {
             Ok(msg) => {
+                let (m, b) = move_totals(std::slice::from_ref(op));
+                mails_before += m;
+                blocks_before += b;
                 succeeded_count += 1;
                 plan.completed_ops.push(OperationRecord {
                     index: idx,

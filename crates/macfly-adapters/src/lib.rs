@@ -9,6 +9,7 @@ pub mod mail;
 pub mod mail_rules;
 pub mod music;
 pub mod notes;
+pub mod pacing;
 pub mod photos;
 pub mod safari;
 pub mod shortcuts;

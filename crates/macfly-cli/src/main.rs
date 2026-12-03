@@ -1,5 +1,6 @@
 mod broker;
 mod mcp;
+mod progress;
 mod ui;
 
 use std::fs;
@@ -13,7 +14,7 @@ use macfly_adapters::contacts::ContactsAdapter;
 use macfly_adapters::context::{
     build_daily_brief, build_meeting_prep, build_person_context, build_weekly_review,
 };
-use macfly_adapters::executor::apply_approved_plan;
+use macfly_adapters::executor::{apply_approved_plan_with_progress, move_totals};
 use macfly_adapters::hygiene::HygieneAdapter;
 use macfly_adapters::index::SearchIndex;
 use macfly_adapters::mail::AttachmentQuery;
@@ -47,7 +48,8 @@ use macfly_core::schedule::{
     job_label, launch_agents_dir, list_installed_jobs, render_launchd_plist,
 };
 use macfly_core::skill::{export_skill_file, render_agent_skill_markdown};
-use runemark::ColorMode;
+use progress::CliProgress;
+use runemark::{ColorMode, Verdict};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -293,6 +295,10 @@ enum NotesAction {
     },
 }
 
+/// Standard für `--scan-limit` der Regelbefehle: Der Scan liest ganze Spalten statt einzelner Mails,
+/// deshalb darf er viele Mails je Postfach prüfen.
+const DEFAULT_RULES_SCAN_LIMIT: usize = 5000;
+
 #[derive(Subcommand)]
 enum MailRulesAction {
     /// Gibt eine Startregel-Vorlage als JSON aus (schreibt nichts)
@@ -319,7 +325,7 @@ enum MailRulesAction {
     /// Trockenlauf: zeigt je Regel die Trefferzahl, ändert nichts
     Check {
         /// Wie viele der neuesten Mails je Postfach geprüft werden
-        #[arg(long, default_value_t = 500)]
+        #[arg(long, default_value_t = DEFAULT_RULES_SCAN_LIMIT)]
         scan_limit: usize,
     },
     /// Vertraut dem aktuellen Regelsatz (nur im Terminal): `run` darf dann Verschiebepläne selbst freigeben
@@ -334,7 +340,7 @@ enum MailRulesAction {
     /// Wie `plan`, führt den Plan aber sofort aus, wenn dem Regelsatz vertraut wird (für geplante Aufgaben)
     Run {
         /// Wie viele der neuesten Mails je Postfach geprüft werden
-        #[arg(long, default_value_t = 500)]
+        #[arg(long, default_value_t = DEFAULT_RULES_SCAN_LIMIT)]
         scan_limit: usize,
         /// Wie lange ein nicht automatisch freigegebener Plan bereitliegt (Tage)
         #[arg(long, default_value_t = 7)]
@@ -358,7 +364,7 @@ enum MailRulesAction {
     /// Legt aus den Treffern einen Verschiebeplan an (Freigabe: `macfly plan approve`)
     Plan {
         /// Wie viele der neuesten Mails je Postfach geprüft werden
-        #[arg(long, default_value_t = 500)]
+        #[arg(long, default_value_t = DEFAULT_RULES_SCAN_LIMIT)]
         scan_limit: usize,
         /// Wie lange der Plan zur Freigabe bereitliegt (Tage)
         #[arg(long, default_value_t = 7)]
@@ -1014,6 +1020,20 @@ fn main() -> ExitCode {
     }
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
+        // Mail zu beschäftigt: kein Fehlschlag, damit geplante Läufe nicht als fehlgeschlagen gelten.
+        Err(err @ MacflyError::MailBusy(_)) => {
+            match cli.format {
+                OutputFormat::Pretty => eprintln!("{err}"),
+                OutputFormat::Json | OutputFormat::Agent => {
+                    let busy =
+                        serde_json::json!({ "ok": true, "busy": true, "message": err.to_string() });
+                    if let Ok(json) = serde_json::to_string_pretty(&busy) {
+                        println!("{json}");
+                    }
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             match cli.format {
                 OutputFormat::Pretty => ui::render_error(&err, cli.color.into()),
@@ -2136,7 +2156,17 @@ fn run_apply(
     details: bool,
 ) -> Result<(), MacflyError> {
     let journal = AuditJournal::default_journal();
-    let report = apply_approved_plan(
+    let (mails, _) = move_totals(&store.load(plan_id)?.operations);
+    let lang = Lang::detect();
+    let progress = (mails > 0).then(|| {
+        CliProgress::start(
+            cli.color.into(),
+            matches!(cli.format, OutputFormat::Pretty),
+            mails as u64,
+            &lang.t("Verschiebe Mails …", "Moving mails …"),
+        )
+    });
+    let report = match apply_approved_plan_with_progress(
         store,
         &journal,
         plan_id,
@@ -2144,7 +2174,25 @@ fn run_apply(
         profile,
         timeout_secs,
         resume,
-    )?;
+        &|e| {
+            if let Some(p) = &progress {
+                p.event(&e);
+            }
+        },
+    ) {
+        Ok(report) => {
+            if let Some(p) = &progress {
+                p.finish(Verdict::Passed, &lang.t("Mails verschoben", "Mails moved"));
+            }
+            report
+        }
+        Err(e) => {
+            if let Some(p) = &progress {
+                p.finish(Verdict::Warning, &lang.t("Abgebrochen", "Stopped"));
+            }
+            return Err(e);
+        }
+    };
     match cli.format {
         OutputFormat::Pretty => {
             let plan = store.load(plan_id)?;
@@ -2215,7 +2263,34 @@ fn handle_mail_rules(
             );
         }
     };
-    let out = mail_rules::evaluate(adapter, profile_name, profile, scan_limit)?;
+    let pretty = matches!(cli.format, OutputFormat::Pretty);
+    let sources = rules
+        .iter()
+        .map(|r| (&r.account, &r.mailbox))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let lang = Lang::detect();
+    let scan_progress = CliProgress::start(
+        cli.color.into(),
+        pretty,
+        sources as u64,
+        &lang.t("Prüfe Mail-Regeln …", "Checking mail rules …"),
+    );
+    let out = match mail_rules::evaluate(
+        adapter,
+        profile_name,
+        profile,
+        scan_limit,
+        create_plan,
+        &|e| scan_progress.event(&e),
+    ) {
+        Ok(out) => out,
+        Err(e) => {
+            scan_progress.finish(Verdict::Warning, &lang.t("Abgebrochen", "Stopped"));
+            return Err(e);
+        }
+    };
+    scan_progress.finish(Verdict::Passed, &lang.t("Regeln geprüft", "Rules checked"));
     let total: usize = out.hits.iter().map(|h| h.messages.len()).sum();
     let trust = mail_trust::load(profile_name)?;
     let trusted = trust.as_ref().filter(|t| t.matches(profile_name, rules));
@@ -2325,7 +2400,13 @@ fn handle_mail_rules(
             skipped,
         };
         if approved {
-            let report = apply_approved_plan(
+            let move_progress = CliProgress::start(
+                cli.color.into(),
+                pretty,
+                total as u64,
+                &lang.t("Verschiebe Mails …", "Moving mails …"),
+            );
+            let report = match apply_approved_plan_with_progress(
                 &store,
                 &journal,
                 &plan.plan_id,
@@ -2333,7 +2414,15 @@ fn handle_mail_rules(
                 profile,
                 timeout_secs,
                 false,
-            )?;
+                &|e| move_progress.event(&e),
+            ) {
+                Ok(report) => report,
+                Err(e) => {
+                    move_progress.finish(Verdict::Warning, &lang.t("Abgebrochen", "Stopped"));
+                    return Err(e);
+                }
+            };
+            move_progress.finish(Verdict::Passed, &lang.t("Mails verschoben", "Mails moved"));
             let done = store.load(&plan.plan_id)?;
             summary.applied = true;
             summary.moved = moved_per_mailbox(&done);
@@ -2757,7 +2846,14 @@ fn handle_mail_rules_trust(
     }
     let rules = &profile.mail.rules;
     eprintln!("Prüfe aktuelle Treffer (kann bei großen Postfächern eine Minute dauern) …");
-    let out = mail_rules::evaluate(adapter, profile_name, profile, 500)?;
+    let out = mail_rules::evaluate(
+        adapter,
+        profile_name,
+        profile,
+        DEFAULT_RULES_SCAN_LIMIT,
+        false,
+        &|_| {},
+    )?;
     let hash = mail_trust::rules_hash(profile_name, rules)?;
     println!(
         "Regelsatz für Profil '{profile_name}' ({} Regeln):",

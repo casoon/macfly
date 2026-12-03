@@ -240,9 +240,9 @@ time. They never move anything themselves: `mail rules check` only counts, and
   `Action required`), so mails that need you are not filed away.
 - `list_unsubscribe: true` matches mails that carry a `List-Unsubscribe` header (newsletters
   and bulk mail), `false` the opposite. It is a criterion of its own, so it works without
-  sender lists. macfly reads the headers only when a rule uses it, never the mail body.
-  That costs roughly 50 ms per scanned mail (about 15 s more for 300 mails), so keep
-  `--scan-limit` moderate or raise `script_timeout_secs` for 500 or more mails.
+  sender lists. macfly reads the headers only when a rule uses it, never the mail body,
+  and only for mails that already match the rule's other criteria (roughly 15-50 ms per
+  such mail).
 - The first matching rule wins. Flagged mails are never moved.
 - `mail.protect_senders` and `mail.protect_subjects` (lists of substrings, case-insensitive,
   matched like `sender_contains`) protect mails from every rule. Such mails stay in place
@@ -258,8 +258,36 @@ time. They never move anything themselves: `mail rules check` only counts, and
 ```
 - The target mailbox must already exist in the same account; rules for a missing target
   are skipped and reported. Create it first with a `mail_create_mailbox` plan.
-- `--scan-limit` (default 500) sets how many of the newest mails per mailbox are checked.
-  Large mailboxes take longer; raise `script_timeout_secs` if a scan times out.
+- `--scan-limit` (default 5000) sets how many of the newest mails per mailbox are checked.
+  The scan reads whole property columns (subject, sender, read, flagged, date) in one Apple
+  Event each, so its cost depends on the mailbox size, not on the limit; raise it to cover
+  the whole mailbox. `script_timeout_secs` still bounds every single Mail call.
+- `mail.pacing` makes long runs considerate towards Apple Mail. Before every scan and
+  every block of 10 moves, macfly measures the load per core and the time Mail needs for a
+  trivial call. It pauses while the load per core is above `max_load_per_core` or Mail is
+  slower than `max_probe_secs`, re-measures every 30 s, and gives up after `max_wait_secs`
+  without an error (message "Mail busy, try again later", exit code 0, so scheduled jobs do
+  not fail). `pause_between_blocks_secs` is the minimum pause between blocks; it grows to
+  half the duration of the previous block when Mail is slow. All fields are optional:
+
+  ```json
+  "mail": {
+    "pacing": {
+      "enabled": true,
+      "max_load_per_core": 2.0,
+      "max_probe_secs": 5,
+      "max_wait_secs": 1800,
+      "pause_between_blocks_secs": 2
+    }
+  }
+  ```
+
+  `mail rules check/plan/run` and `plan apply` show progress on stderr (a bar on a
+  terminal, plain lines otherwise and with `--format json`/`agent`). If a block fails or
+  macfly gives up while moving, it reports how many mails were already moved; they stay
+  moved. Run `mail rules run` again instead of `plan apply --resume`: it rescans, the moved
+  mails are no longer in the source mailbox, and only the rest is planned. See
+  [Large mailboxes](/macfly/docs/guide/cleaning-up-mail/#large-mailboxes-tens-of-thousands-of-mails).
 - `macfly schedule install --name mail-triage --task mail-triage` runs `macfly mail rules
   run` every day (default 07:30) and needs the Mac to be on at that time. Without trust
   it only prepares a plan that waits seven days for your approval.

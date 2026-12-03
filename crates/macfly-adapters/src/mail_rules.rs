@@ -3,7 +3,7 @@
 //! Die Regeln verändern nichts selbst: `check` zählt nur Treffer, `plan` baut daraus einen
 //! `mail_move_batch`-Plan, den ein Mensch freigeben muss.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use macfly_core::config::{MailRule, MailScopeConfig, ProfileConfig};
 use macfly_core::error::MacflyError;
@@ -11,7 +11,8 @@ use macfly_core::model::MailMessageSummary;
 use macfly_core::plan::{MailRef, PlanOperation};
 use serde::Serialize;
 
-use crate::mail::{ListMailQuery, MailAdapter, age_days, today_days};
+use crate::mail::{ListMailQuery, MailAdapter, MailProgress, ScanOptions, age_days, today_days};
+use crate::pacing::{Pacing, wait_until_calm};
 
 /// Treffer einer Regel in einem Postfach.
 #[derive(Debug, Clone, Serialize)]
@@ -169,12 +170,101 @@ pub fn match_rules(
     hits
 }
 
+/// Mails je Einzelabruf beim Nachladen von Message-ID und Header.
+const ENRICH_CHUNK: usize = 200;
+
+/// Wartet auf Ruhe (siehe `mail.pacing`); zu lange Auslastung ergibt `MailBusy` (kein Fehlschlag des Laufs).
+fn calm(pacing: &Pacing, on_progress: &dyn Fn(MailProgress)) -> Result<(), MacflyError> {
+    wait_until_calm(pacing, &|e| on_progress(MailProgress::Pacing(e))).or_busy()
+}
+
+/// Liest für ausgewählte Mails Message-ID (und optional den Header) einzeln nach und trägt sie in `messages` ein.
+#[allow(clippy::too_many_arguments)]
+fn enrich(
+    adapter: &MailAdapter,
+    profile_name: &str,
+    profile: &ProfileConfig,
+    pacing: &Pacing,
+    on_progress: &dyn Fn(MailProgress),
+    account: &str,
+    mailbox: &str,
+    with_unsubscribe: bool,
+    wanted: &[String],
+    messages: &mut [MailMessageSummary],
+) -> Result<(), MacflyError> {
+    for chunk in wanted.chunks(ENRICH_CHUNK) {
+        calm(pacing, on_progress)?;
+        let res = adapter.list_with(
+            profile_name,
+            profile,
+            &ListMailQuery {
+                account: Some(account.to_string()),
+                mailbox: Some(mailbox.to_string()),
+                unread_only: false,
+                query: None,
+                limit: chunk.len(),
+                scan_limit: chunk.len(),
+                with_unsubscribe,
+            },
+            &ScanOptions {
+                skip_message_id: false,
+                only_ids: chunk.to_vec(),
+            },
+        )?;
+        let by_id: HashMap<String, MailMessageSummary> = res
+            .messages
+            .into_iter()
+            .map(|m| (m.local_id.clone(), m))
+            .collect();
+        for m in messages.iter_mut() {
+            if let Some(full) = by_id.get(&m.local_id) {
+                m.id = full.id.clone();
+                m.rfc_message_id = full.rfc_message_id.clone();
+                if with_unsubscribe {
+                    m.has_unsubscribe = full.has_unsubscribe;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Mails, die eine Regel treffen könnten, sobald die Header-Prüfung (`list_unsubscribe`) bestanden ist.
+fn unsubscribe_candidates(
+    rules: &[MailRule],
+    account: &str,
+    mailbox: &str,
+    messages: &[MailMessageSummary],
+    today: i64,
+) -> Vec<String> {
+    let relaxed: Vec<MailRule> = rules
+        .iter()
+        .filter(|r| {
+            r.account.eq_ignore_ascii_case(account) && r.mailbox.eq_ignore_ascii_case(mailbox)
+        })
+        .map(|r| MailRule {
+            list_unsubscribe: None,
+            ..r.clone()
+        })
+        .collect();
+    messages
+        .iter()
+        .filter(|m| !m.flagged && relaxed.iter().any(|r| rule_matches(r, m, today)))
+        .map(|m| m.local_id.clone())
+        .collect()
+}
+
 /// Wendet alle Regeln des Profils lesend an (kein Verschieben).
+///
+/// Der Scan liest Spalten des ganzen Postfachs; Message-ID und List-Unsubscribe-Header werden nur
+/// für Kandidaten bzw. Treffer einzeln nachgeladen (`with_rfc_ids`: für Pläne und Undo nötig).
 pub fn evaluate(
     adapter: &MailAdapter,
     profile_name: &str,
     profile: &ProfileConfig,
     scan_limit: usize,
+    with_rfc_ids: bool,
+    on_progress: &dyn Fn(MailProgress),
 ) -> Result<RulesOutcome, MacflyError> {
     let rules = &profile.mail.rules;
     if rules.is_empty() {
@@ -184,6 +274,8 @@ pub fn evaluate(
     }
     validate_rules(rules)?;
 
+    let pacing = Pacing::from(&profile.mail.pacing);
+    calm(&pacing, on_progress)?;
     let overview = adapter.overview(profile_name, profile)?;
     let target_exists = |account: &str, mailbox: &str| {
         overview.mailboxes.iter().any(|b| {
@@ -201,7 +293,12 @@ pub fn evaluate(
     let mut scanned = Vec::new();
     let mut hits: Vec<RuleHit> = Vec::new();
     for (account, mailbox) in &sources {
-        let res = adapter.list(
+        calm(&pacing, on_progress)?;
+        on_progress(MailProgress::Scanning {
+            account: account.clone(),
+            mailbox: mailbox.clone(),
+        });
+        let mut res = adapter.list_with(
             profile_name,
             profile,
             &ListMailQuery {
@@ -211,18 +308,53 @@ pub fn evaluate(
                 query: None,
                 limit: scan_limit,
                 scan_limit,
-                with_unsubscribe,
+                with_unsubscribe: false,
+            },
+            &ScanOptions {
+                skip_message_id: true,
+                only_ids: Vec::new(),
             },
         )?;
         scanned.push((account.clone(), mailbox.clone(), res.messages.len()));
-        hits.extend(match_rules(
-            rules,
-            &profile.mail,
-            account,
-            mailbox,
-            &res.messages,
-            today,
-        ));
+        if with_unsubscribe {
+            let wanted = unsubscribe_candidates(rules, account, mailbox, &res.messages, today);
+            enrich(
+                adapter,
+                profile_name,
+                profile,
+                &pacing,
+                on_progress,
+                account,
+                mailbox,
+                true,
+                &wanted,
+                &mut res.messages,
+            )?;
+        }
+        let mut found = match_rules(rules, &profile.mail, account, mailbox, &res.messages, today);
+        if with_rfc_ids {
+            for h in &mut found {
+                let wanted: Vec<String> = h
+                    .messages
+                    .iter()
+                    .filter(|m| m.rfc_message_id.is_none())
+                    .map(|m| m.local_id.clone())
+                    .collect();
+                enrich(
+                    adapter,
+                    profile_name,
+                    profile,
+                    &pacing,
+                    on_progress,
+                    account,
+                    mailbox,
+                    false,
+                    &wanted,
+                    &mut h.messages,
+                )?;
+            }
+        }
+        hits.extend(found);
     }
 
     let mut reports = Vec::new();
@@ -659,5 +791,18 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn unsubscribe_candidates_ignore_the_header_check_but_not_other_criteria() {
+        let mut news = rule("news", &[]);
+        news.list_unsubscribe = Some(true);
+        news.older_than_days = Some(7);
+        let today = days_from_civil(2026, 12, 2);
+        let old = msg("1", "a@x.de", "2026-11-01T10:00:00Z", true, false);
+        let fresh = msg("2", "a@x.de", "2026-12-01T10:00:00Z", true, false);
+        let flagged = msg("3", "a@x.de", "2026-11-01T10:00:00Z", true, true);
+        let ids = unsubscribe_candidates(&[news], "iCloud", "INBOX", &[old, fresh, flagged], today);
+        assert_eq!(ids, vec!["1".to_string()]);
     }
 }

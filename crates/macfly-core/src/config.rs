@@ -231,6 +231,37 @@ pub struct MailScopeConfig {
     /// Betreff-Teiltexte: Mails mit so einem Betreff verschiebt keine Regel.
     #[serde(default)]
     pub protect_subjects: Vec<String>,
+    /// Rücksicht auf Apple Mail bei großen Postfächern: pausiert, wenn der Mac oder Mail ausgelastet ist.
+    #[serde(default)]
+    pub pacing: MailPacingConfig,
+}
+
+/// Lastabhängiges Tempo für Mail-Regeln (`mail.pacing`). Alle Werte haben Standardwerte.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailPacingConfig {
+    /// Aus: nie warten, nie pausieren.
+    pub enabled: bool,
+    /// Pausieren, wenn die 1-Minuten-Last je CPU-Kern darüber liegt.
+    pub max_load_per_core: f64,
+    /// Pausieren, wenn Mail auf eine einfache Anfrage länger als so viele Sekunden braucht.
+    pub max_probe_secs: f64,
+    /// Nach so vielen Sekunden Warten gibt der Lauf auf (sauberer Abbruch, kein Fehler).
+    pub max_wait_secs: u64,
+    /// Mindestpause zwischen zwei Verschiebe-Blöcken (wächst mit der Dauer des letzten Blocks).
+    pub pause_between_blocks_secs: u64,
+}
+
+impl Default for MailPacingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_load_per_core: 2.0,
+            max_probe_secs: 5.0,
+            max_wait_secs: 1800,
+            pause_between_blocks_secs: 2,
+        }
+    }
 }
 
 /// Eine Sortierregel. Kriterien sind UND-verknüpft; innerhalb von `sender_contains`
@@ -653,5 +684,22 @@ mod export_scope_tests {
                 .is_ok()
         );
         assert!(scope.check_destination_in("~/Desktop", Some(&h)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod mail_pacing_tests {
+    use super::*;
+
+    #[test]
+    fn pacing_is_optional_and_fills_missing_values() {
+        let scope: MailScopeConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(scope.pacing, MailPacingConfig::default());
+        let scope: MailScopeConfig =
+            serde_json::from_str(r#"{"pacing":{"max_load_per_core":1.5}}"#).unwrap();
+        assert_eq!(scope.pacing.max_load_per_core, 1.5);
+        assert!(scope.pacing.enabled);
+        assert_eq!(scope.pacing.max_wait_secs, 1800);
+        assert_eq!(scope.pacing.pause_between_blocks_secs, 2);
     }
 }

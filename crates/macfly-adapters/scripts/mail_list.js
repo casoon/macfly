@@ -45,6 +45,27 @@ function isoOrNull(val) {
   }
 }
 
+// The columns every scanned message needs, each read for the whole mailbox in one Apple Event.
+// Returns null (caller falls back to per-message reads) if any column fails or its length
+// does not match the id column.
+function readColumns(mb, n) {
+  try {
+    const cols = {
+      subject: mb.messages.subject(),
+      sender: mb.messages.sender(),
+      read: mb.messages.readStatus(),
+      flagged: mb.messages.flaggedStatus(),
+      date: mb.messages.dateReceived(),
+    };
+    for (const key in cols) {
+      if (!cols[key] || cols[key].length !== n) return null;
+    }
+    return cols;
+  } catch (_) {
+    return null;
+  }
+}
+
 (function () {
   const input = readInput();
   const accountFilter = input.account ? String(input.account).toLowerCase() : null;
@@ -56,6 +77,11 @@ function isoOrNull(val) {
   const limit = Number(input.limit || 25);
   const scanLimit = Number(input.scan_limit || 150);
   const withUnsubscribe = Boolean(input.with_unsubscribe);
+  const withMessageId = input.with_message_id !== false;
+  const onlyIds =
+    input.only_ids && input.only_ids.length > 0
+      ? new Set(input.only_ids.map((s) => String(s)))
+      : null;
 
   const Mail = Application("Mail");
   const out = [];
@@ -97,12 +123,27 @@ function isoOrNull(val) {
 
       const toScan = Math.min(ids.length, scanLimit);
 
-      // For a search, read subject and sender as whole columns (one Apple Event
-      // each) instead of two events per scanned message; only matches are then
-      // touched individually.
+      // Which positions to look at: the newest `toScan`, or just the requested ids.
+      let positions = [];
+      if (onlyIds) {
+        for (let k = 0; k < ids.length; k++) if (onlyIds.has(String(ids[k]))) positions.push(k);
+      } else {
+        for (let k = 0; k < toScan; k++) positions.push(k);
+      }
+
+      // Read whole columns (one Apple Event each, ~4 s for 40,000 messages) instead of ~5 events
+      // per scanned message (~100 ms each under load). A column costs by mailbox size, not by
+      // scan size, so small scans of big mailboxes stay on the per-message path. `messageId`
+      // is never read as a column (Mail fetches every header: minutes on 40,000 messages).
+      let cols = null;
+      if (!onlyIds && (toScan >= 250 || toScan * 100 >= ids.length)) {
+        cols = readColumns(mb, ids.length);
+      }
+
+      // A search on the per-message path still reads subject and sender as columns.
       let subjects = null;
       let senders = null;
-      if (query) {
+      if (query && !cols && !onlyIds) {
         try {
           subjects = mb.messages.subject();
           senders = mb.messages.sender();
@@ -115,13 +156,17 @@ function isoOrNull(val) {
           senders = null;
         }
       }
+      if (cols) {
+        subjects = cols.subject;
+        senders = cols.sender;
+      }
 
-      for (let k = 0; k < toScan; k++) {
+      for (const k of positions) {
         const msg = mb.messages.byId(ids[k]);
 
         // Without column data, check the cheap unread filter before fetching
         // subject and sender.
-        let isRead = subjects ? null : readStatusOf(msg);
+        let isRead = cols ? Boolean(cols.read[k]) : subjects ? null : readStatusOf(msg);
         if (unreadOnly && isRead) continue;
 
         let subject = "(Ohne Betreff)";
@@ -155,16 +200,23 @@ function isoOrNull(val) {
         let rfcId = null;
         let dateRecv = null;
         let flagged = false;
-        try {
-          const mid = msg.messageId();
-          if (mid) rfcId = String(mid);
-        } catch (_) {}
-        try {
-          dateRecv = isoOrNull(msg.dateReceived());
-        } catch (_) {}
-        try {
-          flagged = Boolean(msg.flaggedStatus());
-        } catch (_) {}
+        if (withMessageId) {
+          try {
+            const mid = msg.messageId();
+            if (mid) rfcId = String(mid);
+          } catch (_) {}
+        }
+        if (cols) {
+          dateRecv = isoOrNull(cols.date[k]);
+          flagged = Boolean(cols.flagged[k]);
+        } else {
+          try {
+            dateRecv = isoOrNull(msg.dateReceived());
+          } catch (_) {}
+          try {
+            flagged = Boolean(msg.flaggedStatus());
+          } catch (_) {}
+        }
 
         let hasUnsubscribe = null;
         if (withUnsubscribe) {
@@ -187,7 +239,7 @@ function isoOrNull(val) {
           has_unsubscribe: hasUnsubscribe,
         });
 
-        if (out.length >= limit * 2) break;
+        if (!onlyIds && out.length >= limit * 2) break;
       }
     }
   }

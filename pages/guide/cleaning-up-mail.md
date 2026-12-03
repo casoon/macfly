@@ -129,6 +129,64 @@ What an agent can and cannot do here:
 | Approve and apply a plan | no (needs terminal + code) | yes |
 | `mail rules trust`, installing the schedule | no | yes |
 
+## Large mailboxes (tens of thousands of mails)
+
+An INBOX with 40,000 mails is slow in Apple Mail itself, and macfly talks to Mail through
+AppleScript events. Mail answers them one at a time on a single thread, and an IMAP
+account (iCloud, Gmail) syncs every move to the server. When the Mac is busy or after many
+moves in a row, single calls take minutes and time out.
+
+What macfly does about it:
+
+- **Column reads:** a scan reads each property (subject, sender, read, flagged, date) for the
+  whole mailbox in one event instead of five events per mail, so scanning thousands of mails
+  takes seconds instead of minutes. Message IDs and `List-Unsubscribe` headers cannot be read
+  that way; they are fetched one by one, only for mails that can match a rule.
+- **Pacing:** before every scan and every block of 10 moves, macfly measures the Mac's load
+  and how fast Mail answers. If the load per core is above 2.0 or Mail needs more than 5 s
+  for a trivial call, it pauses ("paused: Mac busy ...") and checks again every 30 s. After
+  `max_wait_secs` (30 minutes) it stops without an error: the command prints "Mail busy, try
+  again later" and exits with 0, so the scheduled job does not fail. Between blocks it waits
+  at least `pause_between_blocks_secs`, or half the duration of the previous block if that
+  is longer.
+- **Progress:** on a terminal `mail rules check/plan/run` and `plan apply` show a bar with
+  block x/y and mails moved/total plus a status line ("arbeite" / "pausiert: Mac
+  ausgelastet ..."). In a pipe, a log or with `--format json`/`agent`, the same information
+  goes to stderr as plain lines, so JSON on stdout stays clean.
+
+Tuning in the profile (all values optional, these are the defaults):
+
+```json
+"mail": {
+  "pacing": {
+    "enabled": true,
+    "max_load_per_core": 2.0,
+    "max_probe_secs": 5,
+    "max_wait_secs": 1800,
+    "pause_between_blocks_secs": 2
+  }
+}
+```
+
+Strategy that works on a huge INBOX:
+
+1. **Sender rules first.** Newsletters, notifications and receipts come from a few hundred
+   senders. Rules with `sender_contains` (and `subject_excludes` for anything that needs you)
+   move the bulk and are easy to review.
+2. **Then the long tail by age.** Add one rule for what is left:
+   `older_than_days: 90` with `only_read: true` and `move_to: "Archive"`. Unread and flagged
+   mails never match.
+3. **Run it repeatedly.** Each `mail rules run` moves at most `--max-mails` (default 200)
+   mails of a trusted run. Raise the cap deliberately with `mail rules trust --max-mails`,
+   or let the daily job work through the backlog.
+4. **Nothing is deleted.** Rules only move mails between folders of the same account, and
+   `mail rules undo` moves them back.
+
+If a block still times out or Mail stays busy, macfly reports how many mails were already
+moved. Those mails stay where they are. Do not resume the interrupted plan with `--resume`
+(its already moved mails would no longer be found); run `mail rules run` again instead. It
+scans again, does not find the moved mails any more and continues with the rest.
+
 ## Pitfalls seen in practice
 
 - **Timeouts on big batches:** moves are batched into a single Mail call and the timeout
