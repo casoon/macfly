@@ -12,7 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- **Pages:** the project site uses the current shared theme (0.23.1).
+- **Pages:** the project site uses the current shared theme (0.23.2).
 
 
 ## [0.12.0] - 2026-12-02
