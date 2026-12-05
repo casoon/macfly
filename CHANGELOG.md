@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Docs:** the project page has a German start page at `/de/` with a language switch in the header; docs, cookbook and app pages stay English. The page theme is updated to 0.23.0.
 - **Mail:** sorting rules in the profile (`mail.rules`: sender, subject, age, read state → target mailbox). `subject_excludes` keeps mails that need attention in place. `macfly mail rules check` counts the hits, `macfly mail rules plan` creates a `mail_move_batch` plan for approval, and `macfly schedule install --task mail-triage` runs the rules daily. Nothing moves without approval unless you trust the rule set once with `macfly mail rules trust` (terminal only, hash-bound, capped at `--max-mails`, revoke with `--revoke`); then `macfly mail rules run` and the daily `mail-triage` job apply the plans themselves. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#sorting-rules).
 - **Mail:** `mail.protect_senders` and `mail.protect_subjects` keep matching mails out of every sorting rule (reported by `mail rules check`), and the rule criterion `list_unsubscribe` matches newsletters by their `List-Unsubscribe` header. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#sorting-rules).
 - **CLI:** `macfly mail rules init --template` prints a starter rule (notifications, newsletters, archive-old) and `macfly mail rules add` appends rules to the config after a terminal confirmation and a backup.
