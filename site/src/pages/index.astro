@@ -33,7 +33,7 @@ const capabilityColumns = [
 ] as const;
 const capabilities: { app: string; note: string; cells: Record<(typeof capabilityColumns)[number]['key'], Cell> }[] = [
   { app: 'Notes', note: 'Folders, audit, Fidelity Guard', cells: { read: 'search · audit', export: true, import: '.md .html .json .csv', change: 'create · append · move · folders', auto: 'new notes & folders' } },
-  { app: 'Mail', note: 'Every account in Apple Mail', cells: { read: 'audit · attachments · DLP-redacted', export: true, import: false, change: 'drafts · flag · move · save attachments', auto: 'drafts · flags · mark read' } },
+  { app: 'Mail', note: 'Every account in Apple Mail', cells: { read: 'audit · attachments · DLP-redacted', export: true, import: false, change: 'drafts · flag · move · sorting rules · save attachments', auto: 'drafts · flags · mark read' } },
   { app: 'Contacts', note: 'Batched search', cells: { read: 'search · audit', export: true, import: false, change: false, auto: false } },
   { app: 'Calendar', note: 'Upcoming events', cells: { read: 'next N days · conflicts', export: true, import: false, change: 'create events (no invitations)', auto: 'new events' } },
   { app: 'Reminders', note: 'Lists & due dates', cells: { read: 'open · overdue · audit', export: true, import: '.md .json .csv', change: 'create · complete · reschedule · move', auto: 'create · complete · reschedule' } },

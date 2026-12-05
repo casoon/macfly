@@ -34,7 +34,7 @@ const capabilityColumns = [
 ] as const;
 const capabilities: { app: string; slug: string; note: string; cells: Record<(typeof capabilityColumns)[number]['key'], Cell> }[] = [
   { app: 'Notizen', slug: 'notes', note: 'Ordner, Audit, Fidelity Guard', cells: { read: 'Suche · Audit', export: true, import: '.md .html .json .csv', change: 'anlegen · anhängen · verschieben · Ordner', auto: 'neue Notizen & Ordner' } },
-  { app: 'Mail', slug: 'mail', note: 'Jedes Konto in Apple Mail', cells: { read: 'Audit · Anhänge · DLP-geschwärzt', export: true, import: false, change: 'Entwürfe · Flag · verschieben · Anhänge sichern', auto: 'Entwürfe · Flags · gelesen markieren' } },
+  { app: 'Mail', slug: 'mail', note: 'Jedes Konto in Apple Mail', cells: { read: 'Audit · Anhänge · DLP-geschwärzt', export: true, import: false, change: 'Entwürfe · Flag · verschieben · Sortierregeln · Anhänge sichern', auto: 'Entwürfe · Flags · gelesen markieren' } },
   { app: 'Kontakte', slug: 'contacts', note: 'Stapelsuche', cells: { read: 'Suche · Audit', export: true, import: false, change: false, auto: false } },
   { app: 'Kalender', slug: 'calendar', note: 'Kommende Termine', cells: { read: 'nächste N Tage · Konflikte', export: true, import: false, change: 'Termine anlegen (ohne Einladungen)', auto: 'neue Termine' } },
   { app: 'Erinnerungen', slug: 'reminders', note: 'Listen & Fälligkeiten', cells: { read: 'offen · überfällig · Audit', export: true, import: '.md .json .csv', change: 'anlegen · erledigen · verschieben · umlegen', auto: 'anlegen · erledigen · verschieben' } },
