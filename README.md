@@ -22,7 +22,7 @@ MacFly is a **Controlled AI Access Layer** for macOS in pure Rust — giving AI 
 ## What it does
 
 - **Apple Notes** — hierarchical folder overview, cleanup audit (empty folders, single-note folders, duplicate titles, oldest notes), search, cleaned reading with a **fidelity guard** (protects attachments, tables, checklists, and `applenotes://` links), lossless folder/note moves, **Markdown export**, and **multi-format import** (`.md`, `.txt`, `.html`, `.json`, `.jsonl`, `.csv` with `--recursive`)
-- **Apple Mail** — account and mailbox overview, direct signature lookup from Apple Mail (single source of truth), search, quote-trimmed reading with `untrusted_external` framing, safe draft creation (never sends unattended), and **Markdown email archiving (`mail export`)**
+- **Apple Mail** — account and mailbox overview, direct signature lookup from Apple Mail (single source of truth), search, quote-trimmed reading with `untrusted_external` framing, safe draft creation (never sends unattended), **Markdown email archiving (`mail export`)**, and **inbox tidying with sorting rules** (`mail rules`: sender, subject, age and read state → target folder; protect lists, a one-time trust confirmation with Touch ID, a daily scheduled run, summary and undo; load-aware for 40,000-mail mailboxes). Move only, never delete
 - **Apple Contacts** — fast batched contact search, duplicate & empty-contact audit (`contacts audit`), and **Markdown contact card export (`contacts export`)**
 - **Apple Calendar & Reminders** — upcoming events, open/overdue reminders, unified 4-app `daily-brief` context pack, **Calendar/Reminders Markdown export**, and **multi-format Reminders import** (`.md`, `.txt`, `.json`, `.jsonl`, `.csv`)
 - **Apple Safari** — inspect open browser tabs (`safari tabs`), export tabs to Markdown (`safari export`), or migrate open research tabs directly into an Apple Note via plan (`safari to-note`)
@@ -94,6 +94,15 @@ macfly mail signatures
 macfly mail list --unread --limit 15
 macfly mail read "<local-id>"
 macfly mail export --output ./mail-archive --query "Invoice" --limit 20
+
+# Tidy a large inbox with rules (moves only, nothing is deleted)
+macfly mail rules init --template newsletters --account iCloud   # print a starter rule
+macfly mail rules check --scan-limit 41000     # dry run: hits per rule, protected mails
+macfly mail rules plan                         # reviewable mail_move_batch plan
+macfly mail rules trust --max-mails 200        # you, once, in a terminal (Touch ID or code)
+macfly mail rules run --notify                 # applies trusted plans, prints a summary
+macfly mail rules undo                         # moves the last run back
+macfly schedule install --name mail-triage --task mail-triage --hour 7 --minute 30
 
 # Apple Contacts (search, audit & Markdown export)
 macfly contacts list --limit 50

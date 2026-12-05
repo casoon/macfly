@@ -255,6 +255,22 @@ pub const ACTION_DOCS: &[ActionDoc] = &[
         example: r#"{"action":"mail_move_batch","account":"iCloud","from_mailbox":"INBOX","to_mailbox":"Archive","messages":[{"local_id":"122193","subject":"Invoice 2026-11"},{"local_id":"122192","subject":"[repo] Run failed: CI"}]}"#,
     },
     ActionDoc {
+        action: "mail_create_mailbox",
+        app: "Mail",
+        summary: "Create a mailbox (folder) in a mail account.",
+        tips: "Idempotent: an existing mailbox of that name is left alone. Top level only (no `/` in the name). Create the target first, then move mails into it with `mail_move_batch` in a later plan.",
+        fields: &[
+            f(
+                "account",
+                "string",
+                true,
+                "Mail account name from `mail_overview`",
+            ),
+            f("name", "string", true, "Name of the new mailbox"),
+        ],
+        example: r#"{"action":"mail_create_mailbox","account":"iCloud","name":"Notifications"}"#,
+    },
+    ActionDoc {
         action: "mail_flag",
         app: "Mail",
         summary: "Flag or unflag several mails.",
@@ -432,7 +448,7 @@ pub const ACTION_DOCS: &[ActionDoc] = &[
         action: "music_playlist_add",
         app: "Music",
         summary: "Create a playlist if needed and add library tracks to it.",
-        tips: "`track_ids` are the persistent IDs from `music_tracks`.",
+        tips: "`track_ids` are the persistent IDs from `music_tracks`. Check `music_playlists` first; if it errors, stop instead of planning.",
         fields: &[
             f("playlist", "string", true, "Playlist name"),
             f(
@@ -440,6 +456,12 @@ pub const ACTION_DOCS: &[ActionDoc] = &[
                 "string[]",
                 true,
                 "Persistent track IDs from music_tracks",
+            ),
+            f(
+                "allow_existing",
+                "boolean",
+                false,
+                "Default false: an existing playlist of that name makes the operation fail before anything is written. Set true only to deliberately extend it",
             ),
         ],
         example: r#"{"action":"music_playlist_add","playlist":"Focus","track_ids":["1A2B3C4D"]}"#,

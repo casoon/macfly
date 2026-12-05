@@ -398,7 +398,7 @@ fn raw_tool_definitions() -> Value {
         },
         {
             "name": "plan_create",
-            "description": "Erstellt einen geprüften Änderungsplan; alle Änderungen an Notes, Mail, Reminders, Calendar, Photos, Music, Shortcuts und Dateien laufen nur hierüber. Führt NICHT direkt aus. Aufbau: {\"summary\": \"...\", \"operations\": [{\"action\": \"mail_move_batch\", ...}]}. Die Felder jeder Operation liefert `plan_schema` (Aktionen: notes_create, notes_create_folder, notes_append, notes_move, notes_move_folder_contents, notes_delete_empty_folder, mail_create_draft, mail_mark_read, mail_move, mail_move_batch, mail_flag, mail_save_attachments, reminders_create/complete/reschedule/move, calendar_create_event, photos_export, photos_import, music_playlist_add, shortcuts_run, files_trash). Mail-Operationen brauchen immer `local_id` UND `subject` aus `mail_list`; viele Mails gehören in EINE `mail_move_batch`-Operation. Je nach Sicherheitsstufe des Profils ist der Plan sofort freigegeben (status `approved`, dann `plan_apply` aufrufen) oder wartet auf die Freigabe des Nutzers im Terminal (status `pending_approval`, dann dem Nutzer `macfly plan approve <plan_id>` nennen; die Freigabe führt den Plan sofort aus). Pläne verfallen nach 15 Minuten.",
+            "description": "Erstellt einen geprüften Änderungsplan; alle Änderungen an Notes, Mail, Reminders, Calendar, Photos, Music, Shortcuts und Dateien laufen nur hierüber. Führt NICHT direkt aus. Aufbau: {\"summary\": \"...\", \"operations\": [{\"action\": \"mail_move_batch\", ...}]}. Die Felder jeder Operation liefert `plan_schema` (Aktionen: notes_create, notes_create_folder, notes_append, notes_move, notes_move_folder_contents, notes_delete_empty_folder, mail_create_draft, mail_create_mailbox, mail_mark_read, mail_move, mail_move_batch, mail_flag, mail_save_attachments, reminders_create/complete/reschedule/move, calendar_create_event, photos_export, photos_import, music_playlist_add, shortcuts_run, files_trash). Mail-Operationen brauchen immer `local_id` UND `subject` aus `mail_list`; viele Mails gehören in EINE `mail_move_batch`-Operation. Je nach Sicherheitsstufe des Profils ist der Plan sofort freigegeben (status `approved`, dann `plan_apply` aufrufen) oder wartet auf die Freigabe des Nutzers im Terminal (status `pending_approval`, dann dem Nutzer `macfly plan approve <plan_id>` nennen; die Freigabe führt den Plan sofort aus). Pläne verfallen nach 15 Minuten.",
             "inputSchema": {
                 "type": "object",
                 "required": ["operations"],
@@ -507,6 +507,7 @@ pub(crate) fn dispatch_tool(
                     .get("scan_limit")
                     .and_then(Value::as_u64)
                     .unwrap_or(150) as usize,
+                with_unsubscribe: false,
             };
             Ok(serde_json::to_value(mail.list(
                 profile_name,

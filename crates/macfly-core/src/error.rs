@@ -15,6 +15,9 @@ pub enum MacflyError {
     #[error("backend timed out after {seconds}s")]
     Timeout { seconds: u64 },
 
+    #[error("Mail busy, try again later: {0}")]
+    MailBusy(String),
+
     #[error("script execution failed: {0}")]
     ScriptError(String),
 
@@ -55,6 +58,7 @@ impl MacflyError {
             Self::ScopeDenied(_) => "SCOPE_DENIED",
             Self::NotFound(_) => "NOT_FOUND",
             Self::Timeout { .. } => "TIMEOUT",
+            Self::MailBusy(_) => "MAIL_BUSY",
             Self::ScriptError(_) => "SCRIPT_ERROR",
             Self::ConfigError { .. } => "CONFIG_ERROR",
             Self::PlanError(_) => "PLAN_ERROR",

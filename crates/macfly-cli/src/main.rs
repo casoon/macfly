@@ -1,5 +1,6 @@
 mod broker;
 mod mcp;
+mod progress;
 mod ui;
 
 use std::fs;
@@ -13,11 +14,12 @@ use macfly_adapters::contacts::ContactsAdapter;
 use macfly_adapters::context::{
     build_daily_brief, build_meeting_prep, build_person_context, build_weekly_review,
 };
-use macfly_adapters::executor::apply_approved_plan;
+use macfly_adapters::executor::{apply_approved_plan_with_progress, move_totals};
 use macfly_adapters::hygiene::HygieneAdapter;
 use macfly_adapters::index::SearchIndex;
 use macfly_adapters::mail::AttachmentQuery;
 use macfly_adapters::mail::{ListMailQuery, MailAdapter};
+use macfly_adapters::mail_rules;
 use macfly_adapters::music::MusicAdapter;
 use macfly_adapters::notes::{ListNotesQuery, NotesAdapter};
 use macfly_adapters::photos::PhotosAdapter;
@@ -30,10 +32,12 @@ use macfly_core::import::{
     is_supported_note_file, is_supported_reminder_file, parse_notes_from_str,
     parse_reminders_from_str,
 };
-use macfly_core::journal::AuditJournal;
+use macfly_core::journal::{AuditJournal, JournalEntry};
+use macfly_core::mail_trust;
+use macfly_core::mail_undo;
 use macfly_core::plan::{
-    ACTION_RISKS, ImageFormat, MailRef, PhotoConvert, PlanOperation, PlanProposal, PlanStore,
-    SidecarFormat, StoredPlan, preset_allows,
+    ACTION_RISKS, ImageFormat, MailRef, PhotoConvert, PlanOperation, PlanProposal, PlanStatus,
+    PlanStore, SidecarFormat, StoredPlan, preset_allows,
 };
 use macfly_core::plan_text::Lang;
 use macfly_core::report_export::{
@@ -44,7 +48,8 @@ use macfly_core::schedule::{
     job_label, launch_agents_dir, list_installed_jobs, render_launchd_plist,
 };
 use macfly_core::skill::{export_skill_file, render_agent_skill_markdown};
-use runemark::ColorMode;
+use progress::CliProgress;
+use runemark::{ColorMode, Verdict};
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -290,6 +295,83 @@ enum NotesAction {
     },
 }
 
+/// Standard für `--scan-limit` der Regelbefehle: Der Scan liest ganze Spalten statt einzelner Mails,
+/// deshalb darf er viele Mails je Postfach prüfen.
+const DEFAULT_RULES_SCAN_LIMIT: usize = 5000;
+
+#[derive(Subcommand)]
+enum MailRulesAction {
+    /// Gibt eine Startregel-Vorlage als JSON aus (schreibt nichts)
+    Init {
+        /// notifications, newsletters oder archive-old
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(mail_rules::TEMPLATES))]
+        template: String,
+        /// Mail-Konto, auf das die Regel zielt
+        #[arg(long)]
+        account: String,
+        /// Zielpostfach (Standard je Vorlage)
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// Hängt Regeln aus einer JSON-Datei an die Profil-Config an (nur nach Bestätigung im Terminal)
+    Add {
+        /// JSON-Datei mit einer Regel-Liste (z. B. aus `rules init`)
+        #[arg(long, conflicts_with = "stdin", required_unless_present = "stdin")]
+        file: Option<PathBuf>,
+        /// Regel-JSON von stdin lesen (Bestätigung kommt weiter vom Terminal)
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Trockenlauf: zeigt je Regel die Trefferzahl, ändert nichts
+    Check {
+        /// Wie viele der neuesten Mails je Postfach geprüft werden
+        #[arg(long, default_value_t = DEFAULT_RULES_SCAN_LIMIT)]
+        scan_limit: usize,
+    },
+    /// Vertraut dem aktuellen Regelsatz (nur im Terminal): `run` darf dann Verschiebepläne selbst freigeben
+    Trust {
+        /// Obergrenze: so viele Mails darf ein automatisch freigegebener Plan höchstens verschieben
+        #[arg(long, default_value_t = macfly_core::mail_trust::DEFAULT_MAX_MAILS)]
+        max_mails: usize,
+        /// Vertrauen entziehen (danach braucht jeder Plan wieder deine Freigabe)
+        #[arg(long)]
+        revoke: bool,
+    },
+    /// Wie `plan`, führt den Plan aber sofort aus, wenn dem Regelsatz vertraut wird (für geplante Aufgaben)
+    Run {
+        /// Wie viele der neuesten Mails je Postfach geprüft werden
+        #[arg(long, default_value_t = DEFAULT_RULES_SCAN_LIMIT)]
+        scan_limit: usize,
+        /// Wie lange ein nicht automatisch freigegebener Plan bereitliegt (Tage)
+        #[arg(long, default_value_t = 7)]
+        ttl_days: u64,
+        /// Ergebnis als macOS-Mitteilung melden (für geplante Aufgaben; nur Anzahlen und Ordnernamen)
+        #[arg(long)]
+        notify: bool,
+    },
+    /// Legt einen Plan an, der die Verschiebungen des letzten (oder angegebenen) Regel-Laufs zurückverschiebt (Freigabe: `macfly plan approve`)
+    Undo {
+        /// Plan-ID des Regel-Laufs (Standard: der letzte ausgeführte)
+        #[arg(long)]
+        plan: Option<String>,
+        /// Wie viele der neuesten Mails je Zielpostfach nach den verschobenen Mails durchsucht werden
+        #[arg(long, default_value_t = 1000)]
+        scan_limit: usize,
+        /// Wie lange der Plan zur Freigabe bereitliegt (Tage)
+        #[arg(long, default_value_t = 7)]
+        ttl_days: u64,
+    },
+    /// Legt aus den Treffern einen Verschiebeplan an (Freigabe: `macfly plan approve`)
+    Plan {
+        /// Wie viele der neuesten Mails je Postfach geprüft werden
+        #[arg(long, default_value_t = DEFAULT_RULES_SCAN_LIMIT)]
+        scan_limit: usize,
+        /// Wie lange der Plan zur Freigabe bereitliegt (Tage)
+        #[arg(long, default_value_t = 7)]
+        ttl_days: u64,
+    },
+}
+
 #[derive(Subcommand)]
 enum MailAction {
     /// Übersicht über Accounts, Postfächer (Ungelesen) und Apple-Mail-Signaturen
@@ -344,6 +426,11 @@ enum MailAction {
     },
     /// Zeigt die direkt in Apple Mail gepflegten Signaturen/Footer
     Signatures,
+    /// Sortierregeln aus `mail.rules` des Profils anwenden (verschiebt nie selbst, nur per Plan)
+    Rules {
+        #[command(subcommand)]
+        action: MailRulesAction,
+    },
     /// Listet E-Mails (Default: INBOX)
     List {
         #[arg(long)]
@@ -354,6 +441,9 @@ enum MailAction {
         unread: bool,
         #[arg(long, default_value_t = 25)]
         limit: usize,
+        /// Wie viele der neuesten Mails des Postfachs geprüft werden
+        #[arg(long, default_value_t = 150)]
+        scan_limit: usize,
     },
     /// Sucht E-Mails nach Betreff oder Absender
     Search {
@@ -364,6 +454,9 @@ enum MailAction {
         mailbox: String,
         #[arg(long, default_value_t = 25)]
         limit: usize,
+        /// Wie viele der neuesten Mails des Postfachs geprüft werden
+        #[arg(long, default_value_t = 250)]
+        scan_limit: usize,
     },
     /// Liest eine einzelne E-Mail per local_id (DLP-redaktiert & untrusted-markiert)
     Read {
@@ -567,6 +660,9 @@ enum MusicAction {
     Add {
         #[arg(long)]
         playlist: String,
+        /// Eine schon vorhandene Playlist erweitern (sonst Abbruch)
+        #[arg(long)]
+        allow_existing: bool,
         /// Track-IDs aus `macfly music tracks`
         #[arg(required = true)]
         track_ids: Vec<String>,
@@ -841,6 +937,8 @@ enum ScheduleTask {
     DailyBrief,
     WeeklyReview,
     NotesAudit,
+    /// Wendet `mail.rules` täglich an: vertrauter Regelsatz wird ausgeführt, sonst wartet der Plan auf dich
+    MailTriage,
 }
 
 #[derive(Subcommand)]
@@ -925,6 +1023,20 @@ fn main() -> ExitCode {
     }
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
+        // Mail zu beschäftigt: kein Fehlschlag, damit geplante Läufe nicht als fehlgeschlagen gelten.
+        Err(err @ MacflyError::MailBusy(_)) => {
+            match cli.format {
+                OutputFormat::Pretty => eprintln!("{err}"),
+                OutputFormat::Json | OutputFormat::Agent => {
+                    let busy =
+                        serde_json::json!({ "ok": true, "busy": true, "message": err.to_string() });
+                    if let Ok(json) = serde_json::to_string_pretty(&busy) {
+                        println!("{json}");
+                    }
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             match cli.format {
                 OutputFormat::Pretty => ui::render_error(&err, cli.color.into()),
@@ -1633,6 +1745,14 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
             emit_plan(cli, &plan)?;
             Ok(())
         }
+        MailAction::Rules { action } => handle_mail_rules(
+            cli,
+            &adapter,
+            cfg.script_timeout_secs,
+            profile_name,
+            profile,
+            action,
+        ),
         MailAction::Overview => {
             let ov = adapter.overview(profile_name, profile)?;
             match cli.format {
@@ -1660,6 +1780,7 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
             mailbox,
             unread,
             limit,
+            scan_limit,
         } => {
             let res = adapter.list(
                 profile_name,
@@ -1670,7 +1791,8 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
                     unread_only: *unread,
                     query: None,
                     limit: *limit,
-                    scan_limit: 150,
+                    scan_limit: *scan_limit,
+                    with_unsubscribe: false,
                 },
             )?;
             print_mail_list(cli.format, &res)
@@ -1680,6 +1802,7 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
             account,
             mailbox,
             limit,
+            scan_limit,
         } => {
             let res = adapter.list(
                 profile_name,
@@ -1690,7 +1813,8 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
                     unread_only: false,
                     query: Some(query.clone()),
                     limit: *limit,
-                    scan_limit: 250,
+                    scan_limit: *scan_limit,
+                    with_unsubscribe: false,
                 },
             )?;
             print_mail_list(cli.format, &res)
@@ -1750,6 +1874,7 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
                     query: query.clone(),
                     limit: usize::MAX,
                     scan_limit: usize::MAX,
+                    with_unsubscribe: false,
                 },
             )?;
             if *limit > 0 {
@@ -2034,7 +2159,17 @@ fn run_apply(
     details: bool,
 ) -> Result<(), MacflyError> {
     let journal = AuditJournal::default_journal();
-    let report = apply_approved_plan(
+    let (mails, _) = move_totals(&store.load(plan_id)?.operations);
+    let lang = Lang::detect();
+    let progress = (mails > 0).then(|| {
+        CliProgress::start(
+            cli.color.into(),
+            matches!(cli.format, OutputFormat::Pretty),
+            mails as u64,
+            &lang.t("Verschiebe Mails …", "Moving mails …"),
+        )
+    });
+    let report = match apply_approved_plan_with_progress(
         store,
         &journal,
         plan_id,
@@ -2042,7 +2177,25 @@ fn run_apply(
         profile,
         timeout_secs,
         resume,
-    )?;
+        &|e| {
+            if let Some(p) = &progress {
+                p.event(&e);
+            }
+        },
+    ) {
+        Ok(report) => {
+            if let Some(p) = &progress {
+                p.finish(Verdict::Passed, &lang.t("Mails verschoben", "Mails moved"));
+            }
+            report
+        }
+        Err(e) => {
+            if let Some(p) = &progress {
+                p.finish(Verdict::Warning, &lang.t("Abgebrochen", "Stopped"));
+            }
+            return Err(e);
+        }
+    };
     match cli.format {
         OutputFormat::Pretty => {
             let plan = store.load(plan_id)?;
@@ -2050,6 +2203,748 @@ fn run_apply(
         }
         _ => emit_json(cli.format, &report)?,
     }
+    Ok(())
+}
+
+/// `macfly mail rules …`: prüfen, Plan anlegen, Regelsatz vertrauen, vertraut ausführen.
+fn handle_mail_rules(
+    cli: &Cli,
+    adapter: &MailAdapter,
+    timeout_secs: u64,
+    profile_name: &str,
+    profile: &macfly_core::config::ProfileConfig,
+    action: &MailRulesAction,
+) -> Result<(), MacflyError> {
+    let rules = &profile.mail.rules;
+    let notify = matches!(action, MailRulesAction::Run { notify: true, .. });
+    let (scan_limit, ttl_days, create_plan, run) = match action {
+        MailRulesAction::Init {
+            template,
+            account,
+            target,
+        } => {
+            let rules = mail_rules::template_rules(template, account, target.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&rules)?);
+            return Ok(());
+        }
+        MailRulesAction::Add { file, stdin } => {
+            return handle_mail_rules_add(cli, profile_name, file.as_deref(), *stdin);
+        }
+        MailRulesAction::Check { scan_limit } => (*scan_limit, 0, false, false),
+        MailRulesAction::Plan {
+            scan_limit,
+            ttl_days,
+        } => (*scan_limit, *ttl_days, true, false),
+        MailRulesAction::Run {
+            scan_limit,
+            ttl_days,
+            ..
+        } => (*scan_limit, *ttl_days, true, true),
+        MailRulesAction::Undo {
+            plan,
+            scan_limit,
+            ttl_days,
+        } => {
+            return handle_mail_rules_undo(
+                cli,
+                adapter,
+                profile_name,
+                profile,
+                plan.as_deref(),
+                *scan_limit,
+                *ttl_days,
+            );
+        }
+        MailRulesAction::Trust { max_mails, revoke } => {
+            return handle_mail_rules_trust(
+                cli,
+                adapter,
+                profile_name,
+                profile,
+                *max_mails,
+                *revoke,
+            );
+        }
+    };
+    let pretty = matches!(cli.format, OutputFormat::Pretty);
+    let sources = rules
+        .iter()
+        .map(|r| (&r.account, &r.mailbox))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let lang = Lang::detect();
+    let scan_progress = CliProgress::start(
+        cli.color.into(),
+        pretty,
+        sources as u64,
+        &lang.t("Prüfe Mail-Regeln …", "Checking mail rules …"),
+    );
+    let out = match mail_rules::evaluate(
+        adapter,
+        profile_name,
+        profile,
+        scan_limit,
+        create_plan,
+        &|e| scan_progress.event(&e),
+    ) {
+        Ok(out) => out,
+        Err(e) => {
+            scan_progress.finish(Verdict::Warning, &lang.t("Abgebrochen", "Stopped"));
+            return Err(e);
+        }
+    };
+    scan_progress.finish(Verdict::Passed, &lang.t("Regeln geprüft", "Rules checked"));
+    let total: usize = out.hits.iter().map(|h| h.messages.len()).sum();
+    let trust = mail_trust::load(profile_name)?;
+    let trusted = trust.as_ref().filter(|t| t.matches(profile_name, rules));
+    if !create_plan {
+        if !matches!(cli.format, OutputFormat::Pretty) {
+            return emit_json(cli.format, &out);
+        }
+        for (acc, mb, n) in &out.scanned {
+            println!("{acc} / {mb}: {n} Mails geprüft");
+        }
+        for r in &out.rules {
+            let note = if r.target_missing {
+                "  (Zielpostfach fehlt, übersprungen)"
+            } else {
+                ""
+            };
+            let protected = if r.protected > 0 {
+                format!("  ({} geschützt, bleiben liegen)", r.protected)
+            } else {
+                String::new()
+            };
+            println!(
+                "  {:>4}  {}  {} → {}{}{}",
+                r.matched, r.rule, r.from_mailbox, r.to_mailbox, note, protected
+            );
+        }
+        println!("Gesamt: {total} Mails würden verschoben (nichts geändert).");
+        match (&trust, trusted) {
+            (_, Some(t)) => println!(
+                "Vertrauen: aktiv (bis {} Mails je Lauf automatisch freigegeben).",
+                t.max_mails
+            ),
+            (Some(_), None) => {
+                println!("Vertrauen: ungültig, die Regeln wurden seit der Bestätigung geändert.")
+            }
+            (None, None) => println!("Vertrauen: keines, jeder Plan braucht deine Freigabe."),
+        }
+        return Ok(());
+    }
+    if total == 0 {
+        match cli.format {
+            OutputFormat::Pretty => println!("Keine Mails treffen eine Regel, kein Plan nötig."),
+            _ => emit_json(
+                cli.format,
+                &serde_json::json!({ "ok": true, "matched": 0, "plan": null }),
+            )?,
+        }
+        return Ok(());
+    }
+    let store = PlanStore::default_store();
+    let proposal = PlanProposal {
+        schema_version: "1.0".to_string(),
+        summary: Some(format!(
+            "Mail-Regeln: {total} Mail(s) in {} Ordner verschieben",
+            out.hits.len()
+        )),
+        operations: mail_rules::to_operations(&out.hits),
+    };
+    let plan = store.create(profile_name, profile, proposal, ttl_days * 86_400)?;
+    let record = mail_undo::MailRunRecord::from_operations(
+        &plan.plan_id,
+        profile_name,
+        plan.created_at_unix,
+        &plan.operations,
+        |account, mailbox, local_id| {
+            out.hits
+                .iter()
+                .filter(|h| h.account == account && h.from_mailbox == mailbox)
+                .flat_map(|h| &h.messages)
+                .find(|m| m.local_id == local_id)
+                .and_then(|m| m.rfc_message_id.clone())
+        },
+    );
+    mail_undo::save(&record)?;
+    let protected: usize = out.hits.iter().map(|h| h.protected).sum();
+    let skipped: usize = out
+        .rules
+        .iter()
+        .filter(|r| r.target_missing)
+        .map(|r| r.matched)
+        .sum();
+    if run {
+        let approved = match trusted {
+            Some(t) => {
+                match store.approve_trusted_mail_rules(&plan.plan_id, &t.rules_hash, t.max_mails) {
+                    Ok(_) => true,
+                    Err(e) => {
+                        eprintln!("Plan bleibt zur Freigabe liegen: {e}");
+                        false
+                    }
+                }
+            }
+            None => {
+                eprintln!(
+                    "Plan bleibt zur Freigabe liegen: dem Regelsatz ist nicht (mehr) vertraut (`macfly mail rules trust`)."
+                );
+                false
+            }
+        };
+        let journal = AuditJournal::default_journal();
+        let mut summary = RunSummary {
+            plan_id: plan.plan_id.clone(),
+            applied: false,
+            moved: Vec::new(),
+            waiting: total,
+            protected,
+            skipped,
+        };
+        if approved {
+            let move_progress = CliProgress::start(
+                cli.color.into(),
+                pretty,
+                total as u64,
+                &lang.t("Verschiebe Mails …", "Moving mails …"),
+            );
+            let report = match apply_approved_plan_with_progress(
+                &store,
+                &journal,
+                &plan.plan_id,
+                profile_name,
+                profile,
+                timeout_secs,
+                false,
+                &|e| move_progress.event(&e),
+            ) {
+                Ok(report) => report,
+                Err(e) => {
+                    move_progress.finish(Verdict::Warning, &lang.t("Abgebrochen", "Stopped"));
+                    return Err(e);
+                }
+            };
+            move_progress.finish(Verdict::Passed, &lang.t("Mails verschoben", "Mails moved"));
+            let done = store.load(&plan.plan_id)?;
+            summary.applied = true;
+            summary.moved = moved_per_mailbox(&done);
+            summary.waiting = total - summary.moved.iter().map(|(_, n)| n).sum::<usize>();
+            match cli.format {
+                OutputFormat::Pretty => {
+                    ui::render_apply_report(
+                        &report,
+                        &done,
+                        cli.color.into(),
+                        Lang::detect(),
+                        false,
+                    );
+                }
+                _ => emit_json(cli.format, &with_summary(&report, &summary)?)?,
+            }
+        } else {
+            match cli.format {
+                OutputFormat::Pretty => emit_plan(cli, &plan)?,
+                _ => emit_json(cli.format, &with_summary(&plan.for_output(), &summary)?)?,
+            }
+        }
+        if matches!(cli.format, OutputFormat::Pretty) {
+            println!("\n{}", summary.text());
+        }
+        let _ = journal.append(&JournalEntry {
+            timestamp_unix: macfly_core::plan::now_unix(),
+            plan_id: plan.plan_id.clone(),
+            profile: profile_name.to_string(),
+            plan_hash: plan.plan_hash.clone(),
+            status: "summary".to_string(),
+            operations_count: 1,
+            details: vec![summary.text()],
+        });
+        if notify {
+            send_notification("macfly: Mail aufgeräumt", &summary.notification_body());
+        }
+        return Ok(());
+    }
+    emit_plan(cli, &plan)?;
+    Ok(())
+}
+
+/// Anzahl erfolgreich verschobener Mails je Zielpostfach (nach `Konto/Postfach`).
+fn moved_per_mailbox(plan: &StoredPlan) -> Vec<(String, usize)> {
+    let mut by_box: Vec<(String, usize)> = Vec::new();
+    for rec in plan.completed_ops.iter().filter(|r| r.succeeded) {
+        if let Some(PlanOperation::MailMoveBatch {
+            to_mailbox,
+            messages,
+            ..
+        }) = plan.operations.get(rec.index)
+        {
+            match by_box.iter_mut().find(|(n, _)| n == to_mailbox) {
+                Some((_, n)) => *n += messages.len(),
+                None => by_box.push((to_mailbox.clone(), messages.len())),
+            }
+        }
+    }
+    by_box
+}
+
+/// Kurze Rückmeldung nach `mail rules run`. Enthält nur Anzahlen und Ordnernamen, nie Betreffzeilen.
+#[derive(Serialize)]
+struct RunSummary {
+    plan_id: String,
+    applied: bool,
+    /// Verschobene Mails je Zielpostfach.
+    moved: Vec<(String, usize)>,
+    /// Mails, die auf Freigabe warten (Plan nicht automatisch freigegeben oder fehlgeschlagen).
+    waiting: usize,
+    protected: usize,
+    skipped: usize,
+}
+
+impl RunSummary {
+    fn moved_total(&self) -> usize {
+        self.moved.iter().map(|(_, n)| n).sum()
+    }
+
+    fn folders(&self) -> String {
+        self.moved
+            .iter()
+            .map(|(b, n)| format!("{b} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn extras(&self) -> String {
+        let mut parts = Vec::new();
+        if self.protected > 0 {
+            parts.push(format!("{} geschützt", self.protected));
+        }
+        if self.skipped > 0 {
+            parts.push(format!("{} übersprungen (Zielordner fehlt)", self.skipped));
+        }
+        parts.join(", ")
+    }
+
+    fn text(&self) -> String {
+        let mut line = if self.applied {
+            format!(
+                "Zusammenfassung: {} Mail(s) verschoben ({})",
+                self.moved_total(),
+                self.folders()
+            )
+        } else {
+            format!(
+                "Zusammenfassung: {} Mail(s) warten auf Freigabe",
+                self.waiting
+            )
+        };
+        if self.applied && self.waiting > 0 {
+            line.push_str(&format!(", {} nicht ausgeführt", self.waiting));
+        }
+        let extras = self.extras();
+        if !extras.is_empty() {
+            line.push_str(&format!("; {extras}"));
+        }
+        line.push_str(&format!(". Plan {}", self.plan_id));
+        if self.applied && self.moved_total() > 0 {
+            line.push_str(&format!(
+                ". Zurück mit: macfly mail rules undo --plan {}",
+                self.plan_id
+            ));
+        }
+        line
+    }
+
+    fn notification_body(&self) -> String {
+        let mut body = if self.applied {
+            format!(
+                "{} Mail(s) verschoben: {}",
+                self.moved_total(),
+                self.folders()
+            )
+        } else {
+            format!("{} Mail(s) warten auf deine Freigabe", self.waiting)
+        };
+        let extras = self.extras();
+        if !extras.is_empty() {
+            body.push_str(&format!(". {extras}"));
+        }
+        body
+    }
+}
+
+/// Hängt die Zusammenfassung als Feld `summary` an ein JSON-Objekt.
+fn with_summary<T: Serialize>(
+    value: &T,
+    summary: &RunSummary,
+) -> Result<serde_json::Value, MacflyError> {
+    let mut v = serde_json::to_value(value)?;
+    if let Some(o) = v.as_object_mut() {
+        o.insert("summary".to_string(), serde_json::to_value(summary)?);
+    }
+    Ok(v)
+}
+
+/// macOS-Mitteilung per `osascript`; Text wird als Argument übergeben, nicht in das Skript eingebaut.
+fn send_notification(title: &str, body: &str) {
+    let status = Command::new("osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 1 of argv) with title (item 2 of argv)",
+            "-e",
+            "end run",
+            "--",
+            body,
+            title,
+        ])
+        .stdout(std::process::Stdio::null())
+        .status();
+    if !matches!(status, Ok(s) if s.success()) {
+        eprintln!("Mitteilung konnte nicht gesendet werden.");
+    }
+}
+
+/// `macfly mail rules undo`: Plan zum Zurückverschieben anlegen (Freigabe wie bei jedem Plan).
+fn handle_mail_rules_undo(
+    cli: &Cli,
+    adapter: &MailAdapter,
+    profile_name: &str,
+    profile: &macfly_core::config::ProfileConfig,
+    plan_id: Option<&str>,
+    scan_limit: usize,
+    ttl_days: u64,
+) -> Result<(), MacflyError> {
+    let store = PlanStore::default_store();
+    let record = match plan_id {
+        Some(id) => mail_undo::load(id)?.ok_or_else(|| {
+            MacflyError::NotFound(format!(
+                "Keine Aufzeichnung für Plan '{id}' (nur Läufe von `mail rules plan/run` lassen sich zurücknehmen)"
+            ))
+        })?,
+        None => mail_undo::list(profile_name)?
+            .into_iter()
+            .find(|r| {
+                r.undo_plan_id.is_none()
+                    && store.load(&r.plan_id).is_ok_and(|p| {
+                        matches!(p.status, PlanStatus::Applied | PlanStatus::PartiallyApplied)
+                    })
+            })
+            .ok_or_else(|| {
+                MacflyError::NotFound("Kein ausgeführter Regel-Lauf zum Zurücknehmen".to_string())
+            })?,
+    };
+    if record.profile != profile_name {
+        return Err(MacflyError::PlanError(format!(
+            "Der Lauf gehört zum Profil '{}', nicht zu '{profile_name}'",
+            record.profile
+        )));
+    }
+    let run_plan = store.load(&record.plan_id)?;
+    if !matches!(
+        run_plan.status,
+        PlanStatus::Applied | PlanStatus::PartiallyApplied
+    ) {
+        return Err(MacflyError::PlanError(format!(
+            "Plan '{}' wurde nicht ausgeführt (Status {:?}), es gibt nichts zurückzunehmen",
+            record.plan_id, run_plan.status
+        )));
+    }
+    if let Some(undo_id) = &record.undo_plan_id
+        && store
+            .load(undo_id)
+            .is_ok_and(|p| p.status == PlanStatus::Applied)
+    {
+        return Err(MacflyError::PlanError(format!(
+            "Der Lauf wurde bereits mit Plan '{undo_id}' zurückgenommen"
+        )));
+    }
+    let listing_error = std::cell::RefCell::new(None);
+    let built = mail_undo::build_undo(&record, |account, mailbox| {
+        match adapter.list(
+            profile_name,
+            profile,
+            &ListMailQuery {
+                account: Some(account.to_string()),
+                mailbox: Some(mailbox.to_string()),
+                unread_only: false,
+                query: None,
+                limit: scan_limit,
+                scan_limit,
+                with_unsubscribe: false,
+            },
+        ) {
+            Ok(res) => res.messages,
+            Err(e) => {
+                *listing_error.borrow_mut() = Some(e);
+                Vec::new()
+            }
+        }
+    });
+    if let Some(e) = listing_error.into_inner() {
+        return Err(e);
+    }
+    if built.operations.is_empty() {
+        return Err(MacflyError::PlanError(format!(
+            "Keine der {} verschobenen Mails im Zielpostfach gefunden (Suche: {scan_limit} neueste; mit --scan-limit erweitern)",
+            built.missing
+        )));
+    }
+    let proposal = PlanProposal {
+        schema_version: "1.0".to_string(),
+        summary: Some(format!(
+            "{} {} Mail(s) aus Plan {} zurückverschieben",
+            mail_undo::UNDO_SUMMARY_PREFIX,
+            built.found,
+            record.plan_id
+        )),
+        operations: built.operations,
+    };
+    let plan = store.create(profile_name, profile, proposal, ttl_days * 86_400)?;
+    let mut updated = record;
+    updated.undo_plan_id = Some(plan.plan_id.clone());
+    mail_undo::save(&updated)?;
+    if built.missing > 0 {
+        eprintln!(
+            "{} Mail(s) nicht mehr im Zielpostfach gefunden, sie bleiben, wo sie sind.",
+            built.missing
+        );
+    }
+    emit_plan(cli, &plan)?;
+    Ok(())
+}
+
+/// `macfly mail rules add`: Regeln nach Bestätigung im Terminal in die Config schreiben.
+fn handle_mail_rules_add(
+    cli: &Cli,
+    profile_name: &str,
+    file: Option<&std::path::Path>,
+    from_stdin: bool,
+) -> Result<(), MacflyError> {
+    let denied = |why: &str| {
+        MacflyError::ApprovalError(format!(
+            "Regeln hinzufügen ändert deine Konfiguration dauerhaft und braucht immer ein interaktives Terminal ({why})."
+        ))
+    };
+    if !io::stderr().is_terminal() || (!from_stdin && !io::stdin().is_terminal()) {
+        return Err(denied("kein Terminal"));
+    }
+    let mut tty = fs::File::open("/dev/tty").map_err(|_| denied("kein /dev/tty"))?;
+    let json = if from_stdin {
+        let mut s = String::new();
+        io::stdin().read_to_string(&mut s)?;
+        s
+    } else {
+        fs::read_to_string(file.expect("clap: --file oder --stdin"))?
+    };
+    let (cfg, cfg_path, exists) = Config::load_or_default(cli.config.as_deref())?;
+    if !exists {
+        return Err(MacflyError::ConfigError {
+            path: cfg_path.display().to_string(),
+            detail: "Config existiert nicht (zuerst `macfly init`)".to_string(),
+        });
+    }
+    let (_, profile) = cfg.profile(Some(profile_name))?;
+    let new = mail_rules::parse_new_rules(&json, &profile.mail.rules)?;
+    eprintln!(
+        "Diese {} Regel(n) werden dem Profil '{profile_name}' in {} hinzugefügt:",
+        new.len(),
+        cfg_path.display()
+    );
+    eprintln!("{}", serde_json::to_string_pretty(&new)?);
+    eprintln!(
+        "Sie verschieben nichts selbst; Pläne brauchen weiterhin deine Freigabe. Neue Regeln heben ein bestehendes Vertrauen (`rules trust`) auf."
+    );
+    eprint!("Config sichern und Regeln hinzufügen? [y/N] ");
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::BufRead::read_line(&mut io::BufReader::new(&mut tty), &mut answer)?;
+    if !matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes" | "j" | "ja"
+    ) {
+        return Err(MacflyError::ApprovalError(
+            "Abgebrochen, Config unverändert".to_string(),
+        ));
+    }
+    let raw = fs::read_to_string(&cfg_path)?;
+    let mut doc: serde_json::Value = serde_json::from_str(&raw)?;
+    let backup = PathBuf::from(format!(
+        "{}.bak-{}",
+        cfg_path.display(),
+        macfly_core::plan::now_unix()
+    ));
+    fs::copy(&cfg_path, &backup)?;
+    let mail = doc
+        .get_mut("profiles")
+        .and_then(|p| p.get_mut(profile_name))
+        .and_then(|p| p.as_object_mut())
+        .map(|p| p.entry("mail").or_insert_with(|| serde_json::json!({})))
+        .and_then(|m| m.as_object_mut())
+        .ok_or_else(|| MacflyError::ConfigError {
+            path: cfg_path.display().to_string(),
+            detail: format!(
+                "Profil '{profile_name}' steht nicht ausdrücklich in der Datei; bitte zuerst anlegen"
+            ),
+        })?;
+    let list = mail
+        .entry("rules")
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .ok_or_else(|| MacflyError::ConfigError {
+            path: cfg_path.display().to_string(),
+            detail: "`mail.rules` ist keine Liste".to_string(),
+        })?;
+    list.extend(new.iter().map(|r| serde_json::to_value(r).expect("rule")));
+    fs::write(
+        &cfg_path,
+        format!("{}\n", serde_json::to_string_pretty(&doc)?),
+    )?;
+    eprintln!(
+        "{} Regel(n) hinzugefügt. Sicherung: {}",
+        new.len(),
+        backup.display()
+    );
+    Ok(())
+}
+
+/// `macfly mail rules trust`: Regelsatz bestätigen oder Vertrauen entziehen.
+fn handle_mail_rules_trust(
+    cli: &Cli,
+    adapter: &MailAdapter,
+    profile_name: &str,
+    profile: &macfly_core::config::ProfileConfig,
+    max_mails: usize,
+    revoke: bool,
+) -> Result<(), MacflyError> {
+    if revoke {
+        let had = mail_trust::revoke(profile_name)?;
+        match cli.format {
+            OutputFormat::Pretty => println!(
+                "{}",
+                if had {
+                    "Vertrauen entzogen. Jeder Plan braucht wieder deine Freigabe."
+                } else {
+                    "Es bestand kein Vertrauen."
+                }
+            ),
+            _ => emit_json(
+                cli.format,
+                &serde_json::json!({ "ok": true, "revoked": had }),
+            )?,
+        }
+        return Ok(());
+    }
+    if !io::stdin().is_terminal() {
+        return Err(MacflyError::ApprovalError(
+            "Vertrauen in Regeln erfordert immer ein interaktives Terminal (Schutz gegen Self-Approval durch Agenten oder Skripte)."
+                .to_string(),
+        ));
+    }
+    if max_mails == 0 {
+        return Err(MacflyError::PlanError(
+            "--max-mails muss größer als 0 sein".to_string(),
+        ));
+    }
+    let rules = &profile.mail.rules;
+    eprintln!("Prüfe aktuelle Treffer (kann bei großen Postfächern eine Minute dauern) …");
+    let out = mail_rules::evaluate(
+        adapter,
+        profile_name,
+        profile,
+        DEFAULT_RULES_SCAN_LIMIT,
+        false,
+        &|_| {},
+    )?;
+    let hash = mail_trust::rules_hash(profile_name, rules)?;
+    println!(
+        "Regelsatz für Profil '{profile_name}' ({} Regeln):",
+        rules.len()
+    );
+    for r in rules {
+        let what = [
+            (!r.sender_contains.is_empty())
+                .then(|| format!("Absender: {}", r.sender_contains.join(", "))),
+            (!r.subject_contains.is_empty())
+                .then(|| format!("Betreff: {}", r.subject_contains.join(", "))),
+            (!r.subject_excludes.is_empty())
+                .then(|| format!("außer Betreff: {}", r.subject_excludes.join(", "))),
+            r.older_than_days.map(|d| format!("älter als {d} Tage")),
+            r.only_read.then(|| "nur gelesene".to_string()),
+            r.list_unsubscribe.map(|u| {
+                if u {
+                    "mit Abmelde-Link (List-Unsubscribe)".to_string()
+                } else {
+                    "ohne Abmelde-Link".to_string()
+                }
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("; ");
+        println!(
+            "  • {}: {}/{} → {}  [{what}]",
+            r.name, r.account, r.mailbox, r.move_to
+        );
+    }
+    let total: usize = out.hits.iter().map(|h| h.messages.len()).sum();
+    println!("\nAktuell würden {total} Mails verschoben (Probelauf, nichts geändert).");
+    println!(
+        "Mit deiner Bestätigung gibt `macfly mail rules run` Pläne aus genau diesem Regelsatz selbst frei und führt sie aus:\n  • nur Verschieben (nichts wird gelöscht, alles lässt sich zurückverschieben)\n  • höchstens {max_mails} Mails je Lauf, größere Pläne warten auf dich\n  • jede Änderung an den Regeln hebt das Vertrauen auf"
+    );
+    let mut confirmed = false;
+    if profile.approval != ApprovalMethod::Code {
+        let system = profile.approval == ApprovalMethod::System;
+        let reason = format!(
+            "macfly: Mail-Regeln vertrauen ({} Regeln, bis {max_mails} Mails je Lauf)",
+            rules.len()
+        );
+        println!(
+            "\n{}",
+            if system {
+                "Bitte am Mac bestätigen …"
+            } else {
+                "Bitte Touch ID bestätigen …"
+            }
+        );
+        match touch_id::authenticate(&reason, system, 120)? {
+            TouchIdResult::Approved => confirmed = true,
+            TouchIdResult::Denied => {
+                return Err(MacflyError::ApprovalError(
+                    "Touch ID abgelehnt, kein Vertrauen gespeichert".to_string(),
+                ));
+            }
+            TouchIdResult::Unavailable => {
+                eprintln!("Touch ID nicht verfügbar, Prüfcode wird verwendet.")
+            }
+        }
+    }
+    if !confirmed {
+        let code: String = hash
+            .trim_start_matches("sha256:")
+            .chars()
+            .take(6)
+            .collect::<String>()
+            .to_ascii_uppercase();
+        print!("\nZum Vertrauen Prüfcode '{code}' eingeben: ");
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if !answer.trim().eq_ignore_ascii_case(&code) {
+            return Err(MacflyError::ApprovalError(
+                "Ungültiger Bestätigungscode, kein Vertrauen gespeichert".to_string(),
+            ));
+        }
+    }
+    mail_trust::save(&mail_trust::MailRulesTrust {
+        profile: profile_name.to_string(),
+        rules_hash: hash,
+        max_mails,
+        trusted_at_unix: macfly_core::plan::now_unix(),
+    })?;
+    println!("Vertrauen gespeichert (bis {max_mails} Mails je Lauf).");
     Ok(())
 }
 
@@ -2458,6 +3353,7 @@ fn handle_index(cli: &Cli, action: &IndexAction) -> Result<(), MacflyError> {
                         query: None,
                         limit: *limit,
                         scan_limit: *limit,
+                        with_unsubscribe: false,
                     },
                     progress("mail"),
                 )?);
@@ -2557,6 +3453,7 @@ fn handle_music(cli: &Cli, action: &MusicAction) -> Result<(), MacflyError> {
         }
         MusicAction::Add {
             playlist,
+            allow_existing,
             track_ids,
         } => {
             let store = PlanStore::default_store();
@@ -2569,6 +3466,7 @@ fn handle_music(cli: &Cli, action: &MusicAction) -> Result<(), MacflyError> {
                 operations: vec![PlanOperation::MusicPlaylistAdd {
                     playlist: playlist.clone(),
                     track_ids: track_ids.clone(),
+                    allow_existing: *allow_existing,
                 }],
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
@@ -2977,6 +3875,16 @@ fn handle_schedule(cli: &Cli, action: &ScheduleAction) -> Result<(), MacflyError
                     "json".to_string(),
                     "context".to_string(),
                     "weekly-review".to_string(),
+                ],
+                ScheduleTask::MailTriage => vec![
+                    "--profile".to_string(),
+                    profile_name.to_string(),
+                    "--format".to_string(),
+                    "json".to_string(),
+                    "mail".to_string(),
+                    "rules".to_string(),
+                    "run".to_string(),
+                    "--notify".to_string(),
                 ],
                 ScheduleTask::NotesAudit => vec![
                     "--profile".to_string(),
@@ -3498,5 +4406,27 @@ fn handle_safari(cli: &Cli, action: &SafariAction) -> Result<(), MacflyError> {
             emit_plan(cli, &plan)?;
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod run_summary_tests {
+    use super::*;
+
+    #[test]
+    fn summary_and_notification_carry_counts_and_folders_only() {
+        let s = RunSummary {
+            plan_id: "plan-1-abc".to_string(),
+            applied: true,
+            moved: vec![("Newsletter".to_string(), 8), ("Archiv".to_string(), 4)],
+            waiting: 0,
+            protected: 3,
+            skipped: 1,
+        };
+        assert_eq!(s.moved_total(), 12);
+        let body = s.notification_body();
+        assert!(body.contains("12 Mail(s) verschoben: Newsletter 8, Archiv 4"));
+        assert!(body.contains("3 geschützt"));
+        assert!(s.text().contains("mail rules undo --plan plan-1-abc"));
     }
 }

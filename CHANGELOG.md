@@ -5,6 +5,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-05
+
+### Added
+
+- **CLI:** `macfly mail rules check|plan|run|undo|init|add|trust`: sorting rules for the inbox (`mail.rules`: sender, subject, `subject_excludes`, age, read state, `list_unsubscribe` → target mailbox; first match wins, flagged mails never move). `mail.protect_senders` and `mail.protect_subjects` keep mails out of every rule. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#sorting-rules).
+- **Mail:** `macfly mail rules trust` binds approval to the exact rule set (terminal only, Touch ID or typed code, capped at `--max-mails`, revoked by any rule edit); then `mail rules run` and the daily `schedule --task mail-triage` apply plans themselves. Moves only, nothing is deleted.
+- **Mail:** `mail rules run` prints a summary per target folder, logs it to the audit journal and notifies with `--notify`; `mail rules undo` plans the way back (always needs normal approval).
+- **Plans:** `mail_create_mailbox` creates a mail folder (low risk; an existing folder is left alone).
+- **Mail:** large mailboxes: the scan reads whole property columns instead of five events per mail (thousands of mails in seconds), `mail_move_batch` runs in blocks of 10 with a timeout per block, and the new `mail.pacing` settings wait while the Mac or Mail is busy (exit code 0 with "Mail busy, try again later"). Details: [Tidying a Mail Inbox](https://casoon.github.io/macfly/docs/guide/cleaning-up-mail/#large-mailboxes-tens-of-thousands-of-mails).
+- **CLI:** `mail rules check/plan/run` and `plan apply` show a progress bar on stderr (plain lines with `--format json` or `agent`); `mail list` and `mail search` accept `--scan-limit`.
+- **Docs:** guide [Tidying a Mail Inbox](https://casoon.github.io/macfly/docs/guide/cleaning-up-mail/), a cookbook use case for inbox rules, a German start page at `/de/` with a language switch.
+
+### Changed
+
+- **Mail:** the default `--scan-limit` of `mail rules check/plan/run` is 5000 (was 500); `mail_move_batch` and `mail_flag` scale their timeout with the number of mails.
+- **Music:** `music_playlist_add` refuses an existing playlist before writing anything; extend it on purpose with `allow_existing: true` (CLI: `--allow-existing`).
+- **Music:** `music_playlists` reports unreadable playlists as `skipped_unreadable` instead of failing as a whole.
+
+## [0.13.0] - 2026-12-02
+
 ### Added
 
 - **MCP:** the server sends an introduction with the handshake (flow, rules, typical tasks, list of plan operations), and the new `plan_schema` tool plus `macfly plan schema [action]` describe the fields, risk and an example of every plan operation. `SKILL.md` now carries the same reference. Details: [MCP & agents](https://casoon.github.io/macfly/docs/guide/mcp-and-agents/).

@@ -99,6 +99,8 @@ pub enum PlanOperation {
         messages: Vec<MailRef>,
         flagged: bool,
     },
+    /// Legt ein neues Postfach (Ordner) im Konto an; ein vorhandenes bleibt unberührt.
+    MailCreateMailbox { account: String, name: String },
     /// Verschiebt mehrere Mails eines Postfachs in ein anderes (eine Operation statt vieler).
     MailMoveBatch {
         account: String,
@@ -170,6 +172,10 @@ pub enum PlanOperation {
         playlist: String,
         /// Persistente Track-IDs aus `macfly music tracks`.
         track_ids: Vec<String>,
+        /// Nur mit `true` darf eine schon vorhandene Playlist erweitert werden;
+        /// sonst bricht die Operation ab, bevor etwas geschrieben wird.
+        #[serde(default)]
+        allow_existing: bool,
     },
     /// Verschiebt Dateien oder Ordner in den Papierkorb (Finder, mit „Zurücklegen“); nichts wird gelöscht.
     FilesTrash {
@@ -380,6 +386,7 @@ pub const ACTION_RISKS: &[(&str, RiskLevel)] = &[
     ("reminders_create", RiskLevel::Low),
     ("music_playlist_add", RiskLevel::Low),
     ("mail_flag", RiskLevel::Low),
+    ("mail_create_mailbox", RiskLevel::Low),
     ("reminders_complete", RiskLevel::Low),
     ("reminders_reschedule", RiskLevel::Low),
     ("calendar_create_event", RiskLevel::Low),
@@ -438,6 +445,7 @@ impl PlanOperation {
             | Self::RemindersCreate { .. }
             | Self::MusicPlaylistAdd { .. }
             | Self::MailFlag { .. }
+            | Self::MailCreateMailbox { .. }
             | Self::RemindersComplete { .. }
             | Self::RemindersReschedule { .. }
             | Self::CalendarCreateEvent { .. } => RiskLevel::Low,
@@ -565,9 +573,13 @@ impl PlanOperation {
             Self::MusicPlaylistAdd {
                 playlist,
                 track_ids,
+                allow_existing,
             } => {
                 lines.push(format!("    Playlist: {playlist}"));
                 lines.push(format!("    Titel:    {}", track_ids.len()));
+                if *allow_existing {
+                    lines.push("    Vorhandene Playlist wird erweitert".to_string());
+                }
             }
             Self::MailFlag { messages, .. } | Self::MailMoveBatch { messages, .. } => {
                 lines.push(format!("    Mails:       {}", messages.len()));
@@ -779,10 +791,19 @@ impl PlanOperation {
             Self::MusicPlaylistAdd {
                 playlist,
                 track_ids,
+                allow_existing,
             } => format!(
-                "[music.playlist_add] {} Titel → Playlist '{playlist}'",
-                track_ids.len()
+                "[music.playlist_add] {} Titel → Playlist '{playlist}'{}",
+                track_ids.len(),
+                if *allow_existing {
+                    " (darf vorhandene erweitern)"
+                } else {
+                    " (nur neu; vorhandene Playlist wird abgelehnt)"
+                }
             ),
+            Self::MailCreateMailbox { account, name } => {
+                format!("[mail.create_mailbox] Neues Postfach '{name}' in '{account}'")
+            }
             Self::MailFlag {
                 messages, flagged, ..
             } => format!(
@@ -1010,12 +1031,30 @@ impl PlanOperation {
             Self::MusicPlaylistAdd {
                 playlist,
                 track_ids,
+                ..
             } => {
                 if playlist.trim().is_empty() || track_ids.is_empty() {
                     return Err(MacflyError::PlanError(
                         "music.playlist_add benötigt Playlist-Namen und mindestens eine Track-ID"
                             .to_string(),
                     ));
+                }
+            }
+            Self::MailCreateMailbox { account, name } => {
+                if name.trim().is_empty() || name.contains('/') {
+                    return Err(MacflyError::PlanError(
+                        "mail.create_mailbox benötigt einen Namen ohne '/'".to_string(),
+                    ));
+                }
+                if !profile.mail.is_account_allowed(account) {
+                    return Err(MacflyError::ScopeDenied(format!(
+                        "Mail-Account '{account}' ist im Profil '{profile_name}' nicht freigegeben"
+                    )));
+                }
+                if !profile.mail.is_mailbox_allowed(name) {
+                    return Err(MacflyError::ScopeDenied(format!(
+                        "Postfach '{name}' ist im Profil '{profile_name}' gesperrt"
+                    )));
                 }
             }
             Self::MailFlag {
@@ -1304,6 +1343,45 @@ impl PlanStore {
         self.approve_checked(plan_id, None, "human:system_auth")
     }
 
+    /// Freigabe durch einen vorher bestätigten Mail-Regelsatz (`macfly mail rules trust`).
+    /// Gilt nur für Pläne, die ausschließlich aus `mail_move_batch` bestehen und höchstens
+    /// `max_mails` Mails verschieben.
+    pub fn approve_trusted_mail_rules(
+        &self,
+        plan_id: &str,
+        rules_hash: &str,
+        max_mails: usize,
+    ) -> Result<StoredPlan, MacflyError> {
+        let plan = self.load(plan_id)?;
+        if plan
+            .summary
+            .starts_with(crate::mail_undo::UNDO_SUMMARY_PREFIX)
+        {
+            return Err(MacflyError::ApprovalError(
+                "Rückgängig-Pläne brauchen immer die normale Freigabe, nie das Vertrauen in Mail-Regeln"
+                    .to_string(),
+            ));
+        }
+        let mut total = 0usize;
+        for op in &plan.operations {
+            match op {
+                PlanOperation::MailMoveBatch { messages, .. } => total += messages.len(),
+                _ => {
+                    return Err(MacflyError::ApprovalError(
+                        "Vertrauen in Mail-Regeln gilt nur für `mail_move_batch`".to_string(),
+                    ));
+                }
+            }
+        }
+        if total > max_mails {
+            return Err(MacflyError::ApprovalError(format!(
+                "{total} Mails überschreiten die Obergrenze von {max_mails} für automatische Freigabe"
+            )));
+        }
+        let short: String = rules_hash.chars().take(19).collect();
+        self.approve_checked(plan_id, None, &format!("trusted:mail-rules:{short}"))
+    }
+
     fn approve_checked(
         &self,
         plan_id: &str,
@@ -1494,6 +1572,82 @@ mod tests {
     }
 
     #[test]
+    fn trusted_mail_rules_approve_only_small_move_plans() {
+        let store = temp_store("trusted");
+        let profile = ProfileConfig::default();
+        let batch = |n: usize| PlanOperation::MailMoveBatch {
+            account: "iCloud".to_string(),
+            from_mailbox: "INBOX".to_string(),
+            to_mailbox: "Newsletter".to_string(),
+            messages: (0..n).map(|i| mref(&i.to_string(), "Betreff")).collect(),
+        };
+        let make = |ops: Vec<PlanOperation>| {
+            store
+                .create(
+                    "default",
+                    &profile,
+                    PlanProposal {
+                        schema_version: "1.0".to_string(),
+                        summary: Some("t".to_string()),
+                        operations: ops,
+                    },
+                    600,
+                )
+                .unwrap()
+        };
+
+        let small = make(vec![batch(3)]);
+        let ok = store
+            .approve_trusted_mail_rules(&small.plan_id, "sha256:abcdef0123456789abcdef", 5)
+            .unwrap();
+        assert_eq!(ok.status, PlanStatus::Approved);
+        assert!(ok.approved_by.unwrap().starts_with("trusted:mail-rules:"));
+
+        let big = make(vec![batch(6)]);
+        assert!(
+            store
+                .approve_trusted_mail_rules(&big.plan_id, "sha256:x", 5)
+                .is_err()
+        );
+        assert_eq!(
+            store.load(&big.plan_id).unwrap().status,
+            PlanStatus::PendingApproval
+        );
+
+        let undo = store
+            .create(
+                "default",
+                &profile,
+                PlanProposal {
+                    schema_version: "1.0".to_string(),
+                    summary: Some(format!(
+                        "{} 3 Mail(s) zurück",
+                        crate::mail_undo::UNDO_SUMMARY_PREFIX
+                    )),
+                    operations: vec![batch(4)],
+                },
+                600,
+            )
+            .unwrap();
+        assert!(
+            store
+                .approve_trusted_mail_rules(&undo.plan_id, "sha256:x", 5)
+                .is_err()
+        );
+        assert_eq!(
+            store.load(&undo.plan_id).unwrap().status,
+            PlanStatus::PendingApproval
+        );
+
+        let other = make(vec![batch(1), move_op()]);
+        assert!(
+            store
+                .approve_trusted_mail_rules(&other.plan_id, "sha256:x", 5)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn touch_id_approval_marks_plan_without_code() {
         let store = temp_store("touchid");
         let proposal = PlanProposal {
@@ -1567,6 +1721,31 @@ mod tests {
         .unwrap();
         let err = check(old).unwrap_err().to_string();
         assert!(err.contains("Betreff"));
+    }
+
+    #[test]
+    fn create_mailbox_validates_name_and_scope() {
+        let mut profile = ProfileConfig::default();
+        let make = |name: &str| PlanOperation::MailCreateMailbox {
+            account: "iCloud".to_string(),
+            name: name.to_string(),
+        };
+        assert!(
+            make("Benachrichtigungen")
+                .validate_against_profile("p", &profile)
+                .is_ok()
+        );
+        assert!(make("").validate_against_profile("p", &profile).is_err());
+        assert!(make("a/b").validate_against_profile("p", &profile).is_err());
+        assert_eq!(make("X").risk_level(), RiskLevel::Low);
+        profile.mail.deny_mailboxes = vec!["Privat".to_string()];
+        assert!(
+            make("privat")
+                .validate_against_profile("p", &profile)
+                .is_err()
+        );
+        profile.mail.allow_accounts = vec!["Google".to_string()];
+        assert!(make("X").validate_against_profile("p", &profile).is_err());
     }
 
     #[test]

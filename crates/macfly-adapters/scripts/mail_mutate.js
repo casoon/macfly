@@ -160,6 +160,31 @@ function checkSubject(msg, expected, id) {
     });
   }
 
+  if (action === "mail_create_mailbox") {
+    const accounts = Mail.accounts();
+    const accNeedle = String(input.account).toLowerCase();
+    let account = null;
+    for (let i = 0; i < accounts.length; i++) {
+      if (String(accounts[i].name()).toLowerCase() === accNeedle) account = accounts[i];
+    }
+    if (!account) throw new Error("Konto nicht gefunden: " + input.account);
+    const needle = String(input.name).toLowerCase();
+    const mbs = account.mailboxes();
+    for (let j = 0; j < mbs.length; j++) {
+      if (String(mbs[j].name()).toLowerCase() === needle) {
+        return JSON.stringify({
+          ok: true,
+          detail: "Postfach '" + input.name + "' existiert bereits in " + input.account,
+        });
+      }
+    }
+    account.mailboxes.push(Mail.Mailbox({ name: String(input.name) }));
+    return JSON.stringify({
+      ok: true,
+      detail: "Postfach '" + input.name + "' in " + input.account + " angelegt",
+    });
+  }
+
   if (action === "mail_flag") {
     const found = findMailbox(Mail, input.account, input.mailbox);
     let done = 0;
@@ -187,14 +212,29 @@ function checkSubject(msg, expected, id) {
     const dst = findMailbox(Mail, input.account, input.to_mailbox);
     let done = 0;
     const failed = [];
+    // Erst alle prüfen, dann in EINEM Aufruf verschieben: einzeln dauert jede Mail mehrere
+    // Sekunden (IMAP), als Stapel läuft es in einem Zug.
+    const ready = [];
     for (const ref of input.messages || []) {
       try {
         const msg = findMessage(src, ref.local_id);
         checkSubject(msg, ref.subject, ref.local_id);
-        Mail.move(msg, { to: dst.mailbox });
-        done++;
+        ready.push({ ref: ref, msg: msg });
       } catch (e) {
         failed.push(ref.local_id + ": " + e.message);
+      }
+    }
+    try {
+      if (ready.length > 0) Mail.move(ready.map((r) => r.msg), { to: dst.mailbox });
+      done = ready.length;
+    } catch (_) {
+      for (const r of ready) {
+        try {
+          Mail.move(r.msg, { to: dst.mailbox });
+          done++;
+        } catch (e) {
+          failed.push(r.ref.local_id + ": " + e.message);
+        }
       }
     }
     return JSON.stringify({

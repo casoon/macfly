@@ -222,6 +222,82 @@ pub struct MailScopeConfig {
     /// Single Point of Truth für Footer/Signaturen: direkt aus Apple Mail beziehen.
     #[serde(default)]
     pub signature: MailSignatureConfig,
+    /// Regeln für `macfly mail rules`: Mails nach Absender/Betreff/Alter in Ordner verschieben (nur per Plan).
+    #[serde(default)]
+    pub rules: Vec<MailRule>,
+    /// Absender-Teiltexte (wie `sender_contains`): solche Mails verschiebt keine Regel.
+    #[serde(default)]
+    pub protect_senders: Vec<String>,
+    /// Betreff-Teiltexte: Mails mit so einem Betreff verschiebt keine Regel.
+    #[serde(default)]
+    pub protect_subjects: Vec<String>,
+    /// Rücksicht auf Apple Mail bei großen Postfächern: pausiert, wenn der Mac oder Mail ausgelastet ist.
+    #[serde(default)]
+    pub pacing: MailPacingConfig,
+}
+
+/// Lastabhängiges Tempo für Mail-Regeln (`mail.pacing`). Alle Werte haben Standardwerte.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailPacingConfig {
+    /// Aus: nie warten, nie pausieren.
+    pub enabled: bool,
+    /// Pausieren, wenn die 1-Minuten-Last je CPU-Kern darüber liegt.
+    pub max_load_per_core: f64,
+    /// Pausieren, wenn Mail auf eine einfache Anfrage länger als so viele Sekunden braucht.
+    pub max_probe_secs: f64,
+    /// Nach so vielen Sekunden Warten gibt der Lauf auf (sauberer Abbruch, kein Fehler).
+    pub max_wait_secs: u64,
+    /// Mindestpause zwischen zwei Verschiebe-Blöcken (wächst mit der Dauer des letzten Blocks).
+    pub pause_between_blocks_secs: u64,
+}
+
+impl Default for MailPacingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_load_per_core: 2.0,
+            max_probe_secs: 5.0,
+            max_wait_secs: 1800,
+            pause_between_blocks_secs: 2,
+        }
+    }
+}
+
+/// Eine Sortierregel. Kriterien sind UND-verknüpft; innerhalb von `sender_contains`
+/// bzw. `subject_contains` genügt ein Treffer. Mindestens ein Kriterium ist Pflicht.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailRule {
+    pub name: String,
+    pub account: String,
+    /// Quellpostfach (Default: INBOX).
+    #[serde(default = "default_inbox")]
+    pub mailbox: String,
+    /// Absender enthält einen dieser Texte (ohne Groß-/Kleinschreibung).
+    #[serde(default)]
+    pub sender_contains: Vec<String>,
+    /// Betreff enthält einen dieser Texte (ohne Groß-/Kleinschreibung).
+    #[serde(default)]
+    pub subject_contains: Vec<String>,
+    /// Betreff enthält keinen dieser Texte (Ausnahme: solche Mails bleiben liegen).
+    #[serde(default)]
+    pub subject_excludes: Vec<String>,
+    /// Nur Mails, die mindestens so viele Tage alt sind.
+    #[serde(default)]
+    pub older_than_days: Option<u64>,
+    /// Nur bereits gelesene Mails.
+    #[serde(default)]
+    pub only_read: bool,
+    /// `true`: nur Mails mit `List-Unsubscribe`-Header (Newsletter/Massenmail), `false`: nur ohne.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_unsubscribe: Option<bool>,
+    /// Zielpostfach im selben Konto (muss existieren).
+    pub move_to: String,
+}
+
+fn default_inbox() -> String {
+    "INBOX".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -608,5 +684,22 @@ mod export_scope_tests {
                 .is_ok()
         );
         assert!(scope.check_destination_in("~/Desktop", Some(&h)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod mail_pacing_tests {
+    use super::*;
+
+    #[test]
+    fn pacing_is_optional_and_fills_missing_values() {
+        let scope: MailScopeConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(scope.pacing, MailPacingConfig::default());
+        let scope: MailScopeConfig =
+            serde_json::from_str(r#"{"pacing":{"max_load_per_core":1.5}}"#).unwrap();
+        assert_eq!(scope.pacing.max_load_per_core, 1.5);
+        assert!(scope.pacing.enabled);
+        assert_eq!(scope.pacing.max_wait_secs, 1800);
+        assert_eq!(scope.pacing.pause_between_blocks_secs, 2);
     }
 }

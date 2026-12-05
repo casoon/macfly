@@ -45,6 +45,7 @@ pub fn build_daily_brief(
             unread_only: true,
             limit: mail_limit,
             scan_limit: 150,
+            with_unsubscribe: false,
             ..Default::default()
         },
     ) {
@@ -114,6 +115,7 @@ pub fn build_person_context(
             query: Some(query.to_string()),
             limit,
             scan_limit: 250,
+            with_unsubscribe: false,
             ..Default::default()
         },
     ) {
@@ -270,6 +272,7 @@ pub fn build_weekly_review(
             unread_only: true,
             limit: 25,
             scan_limit: 200,
+            with_unsubscribe: false,
             ..Default::default()
         },
     ) {

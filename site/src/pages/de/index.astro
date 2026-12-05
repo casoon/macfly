@@ -1,0 +1,445 @@
+---
+// Deutsche Startseite. Doku, Cookbook und App-Seiten bleiben englisch (Sprache der Seite).
+import { readFile } from 'node:fs/promises';
+import {
+  Badge,
+  Badges,
+  Button,
+  CallToAction,
+  CodeBlock,
+  Compare,
+  Facts,
+  Features,
+  Flow,
+  Hero,
+  Install,
+  Quickstart,
+  ReleaseHighlights,
+  Tabs,
+} from '@casoon/pages-theme/components';
+import Base from '@casoon/pages-theme/layouts/Base.astro';
+import { parseChangelog } from '@casoon/pages-theme/lib/changelog';
+import { url } from '@casoon/pages-theme/url';
+import config from 'virtual:casoon-pages/config';
+import { castDemo } from '../../casts';
+import '../../home.css';
+
+type Cell = boolean | string;
+const capabilityColumns = [
+  { key: 'read', label: 'Lesen & suchen' },
+  { key: 'export', label: 'Export' },
+  { key: 'import', label: 'Import' },
+  { key: 'change', label: 'Ändern per Plan' },
+  { key: 'auto', label: 'Ohne Rückfrage' },
+] as const;
+const capabilities: { app: string; slug: string; note: string; cells: Record<(typeof capabilityColumns)[number]['key'], Cell> }[] = [
+  { app: 'Notizen', slug: 'notes', note: 'Ordner, Audit, Fidelity Guard', cells: { read: 'Suche · Audit', export: true, import: '.md .html .json .csv', change: 'anlegen · anhängen · verschieben · Ordner', auto: 'neue Notizen & Ordner' } },
+  { app: 'Mail', slug: 'mail', note: 'Jedes Konto in Apple Mail', cells: { read: 'Audit · Anhänge · DLP-geschwärzt', export: true, import: false, change: 'Entwürfe · Flag · verschieben · Sortierregeln · Anhänge sichern', auto: 'Entwürfe · Flags · gelesen markieren' } },
+  { app: 'Kontakte', slug: 'contacts', note: 'Stapelsuche', cells: { read: 'Suche · Audit', export: true, import: false, change: false, auto: false } },
+  { app: 'Kalender', slug: 'calendar', note: 'Kommende Termine', cells: { read: 'nächste N Tage · Konflikte', export: true, import: false, change: 'Termine anlegen (ohne Einladungen)', auto: 'neue Termine' } },
+  { app: 'Erinnerungen', slug: 'reminders', note: 'Listen & Fälligkeiten', cells: { read: 'offen · überfällig · Audit', export: true, import: '.md .json .csv', change: 'anlegen · erledigen · verschieben · umlegen', auto: 'anlegen · erledigen · verschieben' } },
+  { app: 'Safari', slug: 'safari', note: 'Offene Tabs', cells: { read: 'offene Tabs', export: true, import: false, change: 'Tabs → Notiz', auto: 'Tabs → Notiz' } },
+  { app: 'Fotos', slug: 'photos', note: 'Alben & Metadaten', cells: { read: 'Alben · Schlagwörter · Daten', export: 'Dateien + XMP/JSON', import: 'Ordner → Fotos', change: 'Export · Import', auto: false } },
+  { app: 'Musik', slug: 'music', note: 'Mediathek & Abspielzähler', cells: { read: 'Playlists · Hörstatistik', export: 'Statistik als CSV/JSON', import: false, change: 'Playlists anlegen · füllen', auto: 'Playlist-Ergänzungen' } },
+  { app: 'Kurzbefehle', slug: 'shortcuts', note: 'Nur Allowlist', cells: { read: 'auflisten', export: false, import: false, change: 'Allowlist-Befehle ausführen', auto: false } },
+];
+
+const latestRelease = config.changelog
+  ? parseChangelog(await readFile(config.changelog, 'utf8')).find(
+      (r) => r.version.toLowerCase() !== 'unreleased'
+    )
+  : undefined;
+
+const aiPrompts = [
+  {
+    title: 'Meine Apple Notizen aufräumen',
+    prompt:
+      '„Analysiere meine 800 Notizen, finde Dubletten und Ordner mit nur einer Notiz und schlage eine sauberere Ordnerstruktur vor. Zeig mir jede Änderung, bevor du sie anwendest.“',
+    result:
+      'MacFly prüft die Bibliothek, schützt Notizen mit Tabellen oder Anhängen über den Fidelity Guard und baut einen prüfbaren Änderungsplan, den du einmal freigibst.',
+  },
+  {
+    title: 'Meinen Arbeitstag vorbereiten',
+    prompt:
+      '„Sieh dir die heutigen Termine, überfällige Erinnerungen und relevante Mails aus allen Konten an und bereite ein Morgenbriefing vor.“',
+    result:
+      'MacFly verknüpft 5 Apple-Apps lokal mit automatischer Schwärzung von Geheimnissen (IBANs, API-Schlüssel, OTPs) – ohne Cloud-OAuth-Konnektoren.',
+  },
+  {
+    title: 'Mein Wissen sicher mitnehmen',
+    prompt:
+      '„Exportiere meine Projektnotizen als Markdown für meine lokale Wissensbasis, oder importiere diese CSV-Aufgaben in Apple Erinnerungen, nachdem ich den Plan geprüft habe.“',
+    result:
+      'Markdown-Export für Notizen, Mail, Kontakte, Kalender, Erinnerungen und Safari, Foto-Export mit Metadaten und Import in beide Richtungen für Apple Notizen & Erinnerungen (Markdown, HTML, JSON, JSONL, CSV).',
+  },
+  {
+    title: 'Meine Musik wiederentdecken',
+    prompt:
+      '„Welche Songs habe ich am häufigsten gehört, und welche Favoriten schon ewig nicht mehr? Pack die in eine Playlist.“',
+    result:
+      'MacFly liest die Abspiel- und Überspringzähler deiner Apple-Music-Mediathek, sortiert Titel, Künstler und Genres und baut die Playlist über einen Plan.',
+  },
+];
+
+const mcpClaudeCode = `# MacFly als lokalen stdio-MCP-Server in Claude Code registrieren
+claude mcp add macfly -- macfly mcp --profile default
+
+# Optional: gebrauchsfertige SKILL.md in den Workspace exportieren
+macfly skill export --output ./.claude/skills/macfly`;
+
+const mcpCodex = `# MacFly in der OpenAI Codex CLI registrieren
+codex mcp add macfly -- macfly mcp --profile default
+
+# Oder von Hand in ~/.codex/config.toml:
+# [mcp_servers.macfly]
+# command = "macfly"
+# args = ["mcp", "--profile", "default"]
+
+# Optional: SKILL.md für Codex exportieren
+macfly skill export --output ./.codex/skills/macfly`;
+
+const mcpClaudeDesktop = `// ~/Library/Application Support/Claude/claude_desktop_config.json
+{
+  "mcpServers": {
+    "macfly": {
+      "command": "/Users/<du>/.local/bin/macfly",
+      "args": ["mcp", "--profile", "default"]
+    }
+  }
+}`;
+
+const mcpCursor = `// .cursor/mcp.json (oder ~/.cursor/mcp.json)
+{
+  "mcpServers": {
+    "macfly": {
+      "command": "macfly",
+      "args": ["mcp", "--profile", "default"]
+    }
+  }
+}`;
+
+const mcpLocalLlm = `# Pipeline ganz ohne Cloud mit Ollama / MLX auf Apple Silicon:
+macfly context daily-brief --format agent | ollama run qwen2.5:14b \\
+  "Fasse meine drei wichtigsten Prioritäten heute zusammen und markiere überfällige Aufgaben."`;
+
+const quickstartCode = `# 1. Installieren (ohne Cargo) & macOS-Zugriff prüfen
+curl -fsSL https://raw.githubusercontent.com/casoon/macfly/main/install.sh | bash
+# oder: cargo install macfly
+macfly doctor
+macfly config init   # Sicherheits-Preset wählen: strict · balanced · open
+macfly policy        # was deine KI darf, in einfachen Worten
+
+# 2. KI-Client verbinden (MCP oder Agent-SKILL.md)
+claude mcp add macfly -- macfly mcp --profile default
+macfly skill export --output ./.claude/skills/macfly
+
+# 3. Änderungen mit geringem Risiko laufen nach deinem Preset – den Rest prüfst und gibst du frei
+macfly plan list
+macfly plan inspect <plan-id>
+macfly plan approve <plan-id>   # gibt frei und wendet an`;
+
+const alternates = [
+  { lang: 'en' as const, href: url() },
+  { lang: 'de' as const, href: url('de/') },
+];
+---
+
+<Base
+  lang="de"
+  alternates={alternates}
+  title="KI arbeitet mit deinem Mac. Zu deinen Bedingungen."
+  description="Eine kontrollierte, lokale Zugriffsschicht für KI-Agenten auf Apple Notizen, Mail, Kontakte, Kalender, Erinnerungen, Safari, Fotos, Musik und Kurzbefehle."
+>
+  <Hero
+    lang="de"
+    eyebrow="CASOON Open Source · Kontrollierte KI-Zugriffsschicht für macOS"
+    title="KI arbeitet mit deinem Mac. Zu deinen Bedingungen."
+    lead="Gib KI-Agenten kontrollierten Zugriff auf Apple Notizen, Mail, Kalender, Kontakte, Fotos, Musik und mehr – über eine sichere, lokale Ausführungsschicht. Du beschreibst die Aufgabe. MacFly setzt die Grenzen, prüft Änderungen und lässt dir die Kontrolle."
+  >
+    <Install
+      commands={[
+        { label: 'Installer', command: 'curl -fsSL https://raw.githubusercontent.com/casoon/macfly/main/install.sh | bash' },
+        { label: 'Cargo', command: 'cargo install macfly' },
+        { label: 'Claude MCP', command: 'claude mcp add macfly -- macfly mcp --profile default' },
+      ]}
+    />
+    <p>
+      <strong>Deine KI weiß, was zu tun ist. MacFly kontrolliert, was sie darf.</strong>
+      Kein AppleScript, keine Cloud-OAuth-Tokens. Dein Sicherheits-Preset bestimmt, welche Änderungen eine Freigabe brauchen.
+    </p>
+    <Badges>
+      <Badge>KI-first</Badge>
+      <Badge>Local-first</Badge>
+      <Badge>Nur macOS</Badge>
+      <Badge>Schreibzugriff per Preset abgesichert</Badge>
+      <Badge>Open Source · v{config.version}</Badge>
+    </Badges>
+    <Fragment
+      slot="output"
+      set:html={castDemo('hero', 'cw-hero', 'macfly · kontrollierter Zugriff auf deine Apple-Apps', 'hero-narrow')}
+    />
+  </Hero>
+
+  <section class="prompts" aria-labelledby="prompts-heading">
+    <p class="eyebrow">Die KI ist die Oberfläche</p>
+    <h2 id="prompts-heading">Sag deiner KI einfach, was du brauchst</h2>
+    <p class="section-lead">
+      Du musst keine CLI-Flags oder AppleScript auswendig kennen. Beschreibe dein Ziel in normaler
+      Sprache – dein KI-Agent spricht mit MacFly, und MacFly setzt deine Regeln durch, bevor eine
+      App angefasst wird.
+    </p>
+    <div class="prompt-grid">
+      {
+        aiPrompts.map((item) => (
+          <article class="prompt-card">
+            <h3>{item.title}</h3>
+            <blockquote>{item.prompt}</blockquote>
+            <p>{item.result}</p>
+          </article>
+        ))
+      }
+    </div>
+    <div class="prompt-links">
+      <Button href={url('cookbook/')} variant="secondary">
+        Workflows, Prompts &amp; Konfigurationen (englisch)
+      </Button>
+      <Button href={url('demo/')} variant="quiet">Was jede App kann →</Button>
+      <Button href={url('docs/guide/mcp-and-agents/')} variant="quiet">
+        Leitfaden MCP &amp; KI-Agenten (englisch) →
+      </Button>
+    </div>
+  </section>
+
+  <section class="capabilities" aria-labelledby="capabilities-heading">
+    <p class="eyebrow">Was MacFly kann</p>
+    <h2 id="capabilities-heading">Neun Apple-Apps, eine kontrollierte Schicht</h2>
+    <p class="section-lead">
+      Was deine KI in jeder App tun kann, auf einen Blick. Jede Änderung läuft über einen Plan; die
+      letzte Spalte zeigt, was das Standard-Preset <code>balanced</code> ohne Rückfrage durchlässt.
+      Mails werden nie gesendet, nur als Entwurf angelegt.
+    </p>
+    <div class="cap-wrap">
+      <table class="cap-table">
+        <caption class="sr-only">Fähigkeiten von MacFly je Apple-App</caption>
+        <thead>
+          <tr>
+            <th scope="col">App</th>
+            {capabilityColumns.map((c) => <th scope="col">{c.label}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {
+            capabilities.map((row) => (
+              <tr>
+                <th scope="row">
+                  <span class="cap-app"><a href={url(`apps/${row.slug}/`)}>{row.app}</a></span>
+                  <span class="cap-note">{row.note}</span>
+                </th>
+                {capabilityColumns.map((c) => {
+                  const cell = row.cells[c.key];
+                  return (
+                    <td data-label={c.label} class={cell ? 'yes' : 'no'}>
+                      {cell ? (
+                        <span class="cap-cell">
+                          <svg class="cap-icon" viewBox="0 0 20 20" aria-hidden="true">
+                            <circle cx="10" cy="10" r="9" />
+                            <path d="M6 10.5l2.6 2.6L14 7.6" />
+                          </svg>
+                          <span class="sr-only">Ja</span>
+                          {typeof cell === 'string' && <span class="cap-detail">{cell}</span>}
+                        </span>
+                      ) : (
+                        <span class="cap-cell">
+                          <span class="cap-dash" aria-hidden="true">—</span>
+                          <span class="sr-only">Nein</span>
+                        </span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+    <p class="mac-only">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="10" rx="1.5" /><path d="M7 16.5h6M10 13.5v3" /></svg>
+      <span>
+        <strong>Nur macOS.</strong> MacFly läuft auf Macs mit Apple Silicon oder Intel und steuert
+        die Apple-Apps über die macOS-Automation. Es gibt keine Version für Windows, Linux oder iOS.
+      </span>
+    </p>
+  </section>
+
+  <Flow
+    eyebrow="Kontrollierte KI-Zugriffsschicht"
+    title="Deine KI weiß, was zu tun ist. MacFly kontrolliert, was sie darf."
+    lead="MacFly automatisiert deinen Mac nicht für dich – es macht ihn für KI-Agenten sicher nutzbar, innerhalb eines strengen, nachvollziehbaren Korridors."
+    stages={[
+      {
+        label: '1 · Absicht',
+        artifact: 'Natürliche Sprache',
+        title: 'Du beschreibst das Ziel',
+        body: '„Räum meine Notizen auf“, „Bereite meinen 10-Uhr-Termin vor“ oder „Entwirf Antworten auf offene Rechnungen“.',
+      },
+      {
+        label: '2 · Plan',
+        artifact: '26 MCP-Tools / CLI',
+        title: 'Deine KI schlägt Schritte vor',
+        body: 'Claude, Codex, Cursor oder Ollama liest DLP-gefilterten Kontext und reicht einen typisierten Änderungsplan ein.',
+      },
+      {
+        label: '3 · Kontrolle',
+        artifact: 'Preset + Diff-Freigabe',
+        title: 'MacFly prüft & fragt dich',
+        body: 'Policy-Denylists, Diffs des vollen Inhalts von Entwürfen und Notizen und Risikostufen. Dein Sicherheits-Preset lässt Anlegen mit geringem Risiko durch und fragt dich bei allem anderen.',
+      },
+      {
+        label: '4 · Ausführung',
+        artifact: 'Lock + journal.jsonl',
+        title: 'Deterministisch anwenden',
+        body: 'Sicher ausgeführt in Notizen, Mail, Erinnerungen, Safari, Fotos, Musik & Kurzbefehlen – fortsetzbar und protokolliert.',
+      },
+    ]}
+  />
+
+  <section class="ai-setup" aria-labelledby="ai-setup-heading">
+    <p class="eyebrow">Funktioniert mit deiner KI</p>
+    <h2 id="ai-setup-heading">Claude, Cursor, Codex oder lokale Modelle in Sekunden verbinden</h2>
+    <p class="section-lead">
+      MacFly ist modellunabhängig und spricht sowohl modernes MCP (bis Spezifikation
+      <code>2026-07-28</code> mit Tool-Annotationen) als auch kompaktes, agententaugliches
+      CLI-JSON. Halte private Daten mit Ollama/MLX auf Apple Silicon zu 100 % lokal, oder nutze
+      die eingebaute DLP-Firewall mit Cloud-Modellen.
+    </p>
+    <Tabs
+      label="KI-Client verbinden"
+      tabs={[
+        { id: 'claude-code', label: 'Claude Code' },
+        { id: 'codex', label: 'Codex' },
+        { id: 'claude-desktop', label: 'Claude Desktop' },
+        { id: 'cursor', label: 'Cursor' },
+        { id: 'ollama', label: 'Lokal Ollama / MLX' },
+      ]}
+    >
+      <div slot="claude-code">
+        <CodeBlock code={mcpClaudeCode} lang="sh" title="Claude Code (MCP + SKILL.md)" />
+      </div>
+      <div slot="codex">
+        <CodeBlock code={mcpCodex} lang="sh" title="Codex CLI (MCP + ~/.codex/config.toml)" />
+      </div>
+      <div slot="claude-desktop">
+        <CodeBlock code={mcpClaudeDesktop} lang="json" title="claude_desktop_config.json" />
+      </div>
+      <div slot="cursor">
+        <CodeBlock code={mcpCursor} lang="json" title=".cursor/mcp.json" />
+      </div>
+      <div slot="ollama">
+        <CodeBlock code={mcpLocalLlm} lang="sh" title="Pipeline zu 100 % lokal auf Apple Silicon" />
+      </div>
+    </Tabs>
+  </section>
+
+  <Facts
+    items={[
+      { value: '9 macOS-Apps', label: 'Notizen, Mail, Kontakte, Kalender, Erinnerungen, Safari, Fotos, Musik und Kurzbefehle unter einer typisierten Zugriffsschicht' },
+      { value: '26 MCP-Tools', label: 'Lesen, 360°-Kontextpakete, Plan-Erstellung und Anwenden freigegebener Pläne – über MCP können Agenten nie Schreibzugriffe freigeben' },
+      { value: '3 Presets', label: 'strict, balanced oder open – eine Wahl statt eines Regelwerks, erklärt von `macfly policy`' },
+      { value: '6 Formate', label: 'Markdown-Export für sechs Apps + Import in beide Richtungen für Notizen & Erinnerungen (.md, .txt, .html, .json, .jsonl, .csv)' },
+    ]}
+  />
+
+  <Features
+    heading="Die Technik unter der Haube"
+    items={[
+      {
+        title: 'Agenten schlagen vor, dein Preset entscheidet',
+        body: 'MCP bietet Lese-Tools, App-übergreifende Kontextpakete, `plan_create` und `plan_apply` für bereits freigegebene Pläne – nie `plan_approve`. Welche Pläne automatisch laufen, legt dein Preset (`strict`, `balanced`, `open`) fest, nicht der Agent, auch nicht bei indirekter Prompt-Injection.',
+      },
+      {
+        title: 'Datenfirewall (DLP) beim Lesen & Profil-Denylists',
+        body: 'Schließe sensible Ordner (`Passwords`, `Health`) und Postfächer per Policy aus, schwärze IBANs, API-Schlüssel, private Schlüssel, Kartennummern, OTPs und Passwörter in Rust und markiere externe Mails als `untrusted_external`.',
+      },
+      {
+        title: 'Diff-Vorschau des vollen Inhalts, Locks & Fortsetzen',
+        body: 'Prüfe vollständige Entwurfstexte, zeilenweise Ergänzungen in Notizen und Warnungen bei riskanten Kurzbefehlen vor der Freigabe. Exklusive `.lock`-Dateien verhindern doppelte Läufe; `partially_applied`-Pläne laufen mit `--resume` sauber weiter.',
+      },
+      {
+        title: 'Migration, Backups & Foto-Export',
+        body: 'Exportiere Notizen-Bäume, Mails, Kontakte, Termine, Erinnerungen und Safari-Tabs als sauberes Markdown mit YAML-Frontmatter, Fotos als Originale oder JPEGs mit XMP/JSON-Metadaten und SHA-256-Manifest. Importiere Notizen & Erinnerungen aus Markdown, HTML, JSON, JSONL oder CSV über prüfbare Pläne.',
+      },
+      {
+        title: 'Reiner Rust-Kern, statische stdin-only-JXA-Kante',
+        body: 'Policy-Prüfung, DLP, HTML-Normalisierung, Note Fidelity Guard, SHA-256-Plan-Hashing und JSONL-Audit-Logs liegen im speichersicheren Rust – kein Xcode-Drift, keine Geheimnisse in `argv`, direkter Zugriff auf die Apple-Mail-Signatur.',
+      },
+      {
+        title: '360°-Dossiers, PDF-Berichte direkt & lokale launchd-Routinen',
+        body: 'Verknüpfe Kontakte, Notizen, Mail, Kalender und Erinnerungen mit `context person`, erzeuge PDF-Dossiers direkt über Typst (`report person --output dossier.pdf`) und plane lokale `launchd`-Briefings.',
+      },
+    ]}
+  />
+
+  <Compare
+    title="Im Vergleich zu Cloud-OAuth-Konnektoren"
+    lead="Wer den KI-Zugriff über lokale macOS-Apps und einen Rust-Policy-Korridor führt, behält Zugangsdaten auf dem Gerät und stellt vor jeden riskanten Schreibzugriff deine Freigabe."
+    columns={[
+      { title: 'Cloud-OAuth-Konnektoren', label: 'Direkte Provider-Anbindung' },
+      { title: 'MacFly-Zugriffsschicht', label: 'Local-first auf macOS', badge: 'Kontrollierte KI' },
+    ]}
+    highlight={1}
+    rows={[
+      {
+        topic: 'Mail- & App-Abdeckung',
+        cells: [
+          'Meist nur Gmail oder Microsoft 365; getrennte OAuth-Einrichtung je Konto.',
+          '**Jedes Konto in Apple Mail** (iCloud, Gmail, Exchange, eigenes IMAP) plus Notizen, Kontakte, Kalender, Erinnerungen, Safari, Fotos, Musik & Kurzbefehle.',
+        ],
+      },
+      {
+        topic: 'Datenhaltung & Datenschutz',
+        cells: [
+          'Mails und Notizen laufen über Cloud-Server Dritter.',
+          '**100 % lokal auf Apple Silicon** mit Ollama/MLX; automatische DLP-Schwärzung und Denylists bei Cloud-Modellen.',
+        ],
+      },
+      {
+        topic: 'Sicherheit beim Schreiben & Senden',
+        cells: [
+          'Breite OAuth-Scopes (`Mail.Send`), anfällig für indirekte Prompt-Injection.',
+          '**Nur Entwürfe, nie gesendet**, Diff-Vorschau des vollen Inhalts, Sicherheits-Presets mit interaktiver Freigabe für riskante Änderungen und keine Plan-Freigabe über MCP.',
+        ],
+      },
+      {
+        topic: 'Migration & Portabilität',
+        cells: [
+          'Eingesperrt in die Cloud-Silos der Anbieter.',
+          '**Markdown-Export für sechs Apps, Foto-Export mit Metadaten** plus Markdown/CSV/JSON/HTML-Migration in beide Richtungen für Notizen & Erinnerungen.',
+        ],
+      },
+    ]}
+    link={{ label: 'Was MacFly je App kann', href: url('demo/') }}
+  />
+
+  <Quickstart
+    lang="de"
+    title="In zwei Minuten startklar"
+    lead="Installiere die fertige macOS-Binary (ohne Rust) oder über crates.io, verbinde deinen KI-Client und behalte jede Änderung unter Kontrolle."
+    steps={[
+      'Installieren über den Shell-Installer (ohne Cargo) oder <code>cargo install macfly</code>',
+      'macOS-Berechtigungen prüfen &amp; Policy-Konfiguration anlegen: <code>macfly doctor</code> · <code>macfly config init</code>',
+      'Claude Code, Claude Desktop, Cursor oder Ollama über <code>macfly mcp</code> oder <code>macfly skill export</code> verbinden',
+      'Deine KI Notizen prüfen, ein Briefing vorbereiten oder Antworten entwerfen lassen – Pläne mit geringem Risiko laufen nach deinem Preset, den Rest gibst du im Terminal frei',
+    ]}
+  >
+    <CodeBlock title="Installieren, KI verbinden & Pläne freigeben" lang="bash" code={quickstartCode} />
+  </Quickstart>
+
+  {latestRelease && <ReleaseHighlights lang="de" release={latestRelease} />}
+
+  <CallToAction
+    title="Sieh, was deine KI in fünf echten macOS-Workflows kann."
+    href={url('cookbook/')}
+    label="Cookbook ansehen (englisch)"
+  />
+</Base>

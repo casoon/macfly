@@ -11,7 +11,8 @@ agents (or shell workflows) and your personal macOS data:
 - **Apple Notes:** hierarchical folder overview, cleanup audit, search,
   read with fidelity guard, and lossless batch moves.
 - **Apple Mail:** account & mailbox overview, direct signature lookup from
-  Apple Mail, search, quote-trimmed reading, and safe draft creation.
+  Apple Mail, search, quote-trimmed reading, safe draft creation, and inbox
+  tidying with sorting rules (trusted once, run daily, undoable).
 - **Apple Calendar & Reminders:** upcoming events, open/overdue reminders,
   and a unified `daily-brief` context pack across all four apps.
 - **Apple Contacts & Safari:** contact search and audit, open tabs to Markdown or a note.
@@ -50,6 +51,8 @@ agents (or shell workflows) and your personal macOS data:
   pipelines between Apple apps and Markdown, CSV, JSON, JSONL, and HTML.
 - **[Cleaning Up Apple Notes](/macfly/docs/guide/cleaning-up-notes/):**
   Structure-agnostic 4-phase field guide & real-world Apple Notes edge cases.
+- **[Tidying a Mail Inbox](/macfly/docs/guide/cleaning-up-mail/):**
+  Sorting rules, reviewed batches, trusted daily runs, and agent-assisted setup.
 - **[Apple Shortcuts & Automation](/macfly/docs/guide/shortcuts/):**
   Allowlist-gated `shortcuts run` for Focus modes, HomeKit scenes, and App Intents.
 - **[Apple Music](/macfly/docs/guide/music/):**

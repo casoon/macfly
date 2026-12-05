@@ -55,8 +55,10 @@ Writing goes through a plan like every other change:
 macfly music add --playlist "Rediscovered" 6F6FF4727005BF1E A62BA311354E332D
 ```
 
-This creates a `music_playlist_add` operation: the playlist is created if it
-does not exist, and the tracks are added from your library. It is a
+This creates a `music_playlist_add` operation: the playlist is created and the
+tracks are added from your library. If a playlist with that name already exists,
+the operation stops before writing anything; add `--allow-existing`
+(`allow_existing: true` in a plan) to extend it on purpose. It is a
 low-risk, additive change, so the default `balanced` preset applies it without
 asking; under `strict` you approve it with `macfly plan approve <plan-id>`.
 

@@ -9,8 +9,10 @@ use macfly_core::model::{
 use macfly_core::plan::PlanOperation;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use crate::jxa::run_jxa;
+use crate::pacing::{Calm, Pacing, PacingEvent, block_pause, wait_until_calm};
 
 const SCRIPT_OVERVIEW: &str = include_str!("../scripts/mail_overview.js");
 const SCRIPT_LIST: &str = include_str!("../scripts/mail_list.js");
@@ -30,6 +32,35 @@ pub struct ListMailQuery {
     pub query: Option<String>,
     pub limit: usize,
     pub scan_limit: usize,
+    /// Header lesen und `has_unsubscribe` füllen (langsamer, nur für Regeln mit `list_unsubscribe`).
+    pub with_unsubscribe: bool,
+}
+
+/// Zusatzoptionen für große Scans (`MailAdapter::list_with`).
+#[derive(Debug, Default)]
+pub struct ScanOptions {
+    /// `Message-ID` nicht lesen (`rfc_message_id` bleibt leer; die Spalte lässt sich nicht als Ganzes lesen).
+    pub skip_message_id: bool,
+    /// Nur diese Mails (per `local_id`) einzeln lesen, inklusive Message-ID und Header, ohne Spaltenlesen.
+    pub only_ids: Vec<String>,
+}
+
+/// Fortschritt von Scans und Verschiebe-Blöcken für Anzeigen im CLI.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MailProgress {
+    /// Ein Postfach wird gelesen.
+    Scanning {
+        account: String,
+        mailbox: String,
+    },
+    /// Ein Verschiebe-Block ist fertig (`moved` von `total` Mails, Block `block` von `blocks`).
+    Moved {
+        block: usize,
+        blocks: usize,
+        moved: usize,
+        total: usize,
+    },
+    Pacing(PacingEvent),
 }
 
 #[derive(Debug, Serialize)]
@@ -74,6 +105,8 @@ struct RawMailSummary {
     date_received: Option<String>,
     read: bool,
     flagged: bool,
+    #[serde(default)]
+    has_unsubscribe: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,6 +127,9 @@ struct RawMailReadResponse {
     flagged: Option<bool>,
     body: Option<String>,
 }
+
+/// Mails pro `Mail.move`-Aufruf; größere Stapel werden in Blöcken ausgeführt.
+pub const MOVE_CHUNK: usize = 10;
 
 #[derive(Debug, Deserialize)]
 struct RawMutateResponse {
@@ -268,6 +304,16 @@ impl MailAdapter {
         profile: &ProfileConfig,
         q: &ListMailQuery,
     ) -> Result<MailListResult, MacflyError> {
+        self.list_with(profile_name, profile, q, &ScanOptions::default())
+    }
+
+    pub fn list_with(
+        &self,
+        profile_name: &str,
+        profile: &ProfileConfig,
+        q: &ListMailQuery,
+        opts: &ScanOptions,
+    ) -> Result<MailListResult, MacflyError> {
         if let Some(acc) = &q.account
             && !profile.mail.is_account_allowed(acc)
         {
@@ -292,6 +338,9 @@ impl MailAdapter {
             "deny_mailboxes": profile.mail.deny_mailboxes,
             "limit": if q.limit == 0 { 25 } else { q.limit },
             "scan_limit": if q.scan_limit == 0 { 150 } else { q.scan_limit },
+            "with_unsubscribe": q.with_unsubscribe,
+            "with_message_id": !opts.skip_message_id,
+            "only_ids": opts.only_ids,
         });
 
         let raw: RawMailListResponse =
@@ -313,6 +362,7 @@ impl MailAdapter {
                     date_received: m.date_received,
                     read: m.read,
                     flagged: m.flagged,
+                    has_unsubscribe: m.has_unsubscribe,
                 }
             })
             .collect();
@@ -348,6 +398,7 @@ impl MailAdapter {
                 query: None,
                 limit: scan_limit,
                 scan_limit,
+                with_unsubscribe: false,
             },
         )?;
         let today = today_days();
@@ -532,6 +583,15 @@ impl MailAdapter {
         profile: &ProfileConfig,
         op: &PlanOperation,
     ) -> Result<String, MacflyError> {
+        self.execute_operation_with(profile, op, &|_| {})
+    }
+
+    pub fn execute_operation_with(
+        &self,
+        profile: &ProfileConfig,
+        op: &PlanOperation,
+        on_progress: &dyn Fn(MailProgress),
+    ) -> Result<String, MacflyError> {
         let payload = match op {
             PlanOperation::MailCreateDraft {
                 account,
@@ -603,6 +663,11 @@ impl MailAdapter {
                 "messages": messages,
                 "flagged": flagged,
             }),
+            PlanOperation::MailCreateMailbox { account, name } => serde_json::json!({
+                "action": "mail_create_mailbox",
+                "account": account,
+                "name": name,
+            }),
             PlanOperation::MailMoveBatch {
                 account,
                 from_mailbox,
@@ -659,8 +724,66 @@ impl MailAdapter {
             }
         };
 
-        let res: RawMutateResponse =
-            run_jxa("Apple Mail", SCRIPT_MUTATE, &payload, self.timeout_secs)?;
+        // Große Stapel an Mail.move hängen bei großen Postfächern (Timeouts): in Blöcken zu je
+        // MOVE_CHUNK Mails ausführen, jeder Block mit eigenem Timeout. Vor jedem Block wird
+        // gewartet, bis Mac und Mail ruhig sind, dazwischen kurz pausiert.
+        if let Some(messages) = payload.get("messages").and_then(|m| m.as_array())
+            && matches!(op, PlanOperation::MailMoveBatch { .. })
+        {
+            let timeout = self.timeout_secs.max(30 + MOVE_CHUNK as u64 * 3);
+            let pacing = Pacing::from(&profile.mail.pacing);
+            let total = messages.len();
+            let blocks = total.div_ceil(MOVE_CHUNK);
+            let mut details = Vec::new();
+            let mut last_block = Duration::ZERO;
+            for (i, chunk) in messages.chunks(MOVE_CHUNK).enumerate() {
+                if i > 0 {
+                    std::thread::sleep(block_pause(&pacing, last_block));
+                }
+                if let Calm::TooBusy {
+                    reading,
+                    waited_secs,
+                } = wait_until_calm(&pacing, &|e| on_progress(MailProgress::Pacing(e)))
+                {
+                    return Err(MacflyError::MailBusy(format!(
+                        "gave up after {waited_secs} s ({reading}); {} of {total} mail(s) already moved, a new `macfly mail rules run` rescans and continues",
+                        i * MOVE_CHUNK
+                    )));
+                }
+                let started = Instant::now();
+                let mut part = payload.clone();
+                part["messages"] = serde_json::Value::Array(chunk.to_vec());
+                let res: RawMutateResponse = run_jxa("Apple Mail", SCRIPT_MUTATE, &part, timeout)
+                    .map_err(|e| {
+                        MacflyError::ScriptError(format!(
+                            "Block {} von {blocks} fehlgeschlagen nach {} Mail(s): {e}. Bereits verschobene Mails bleiben verschoben; ein neuer `macfly mail rules run` scannt neu und setzt fort.",
+                            i + 1,
+                            i * MOVE_CHUNK
+                        ))
+                    })?;
+                if !res.ok {
+                    return Err(MacflyError::ScriptError(res.detail));
+                }
+                details.push(res.detail);
+                last_block = started.elapsed();
+                on_progress(MailProgress::Moved {
+                    block: i + 1,
+                    blocks,
+                    moved: ((i + 1) * MOVE_CHUNK).min(total),
+                    total,
+                });
+            }
+            return Ok(details.join("\n"));
+        }
+
+        // Verschieben und Markieren dauern pro Mail mehrere Sekunden: große Stapel brauchen mehr als das Standard-Timeout.
+        let batch = match op {
+            PlanOperation::MailMoveBatch { messages, .. }
+            | PlanOperation::MailFlag { messages, .. } => messages.len() as u64,
+            _ => 0,
+        };
+        let timeout = self.timeout_secs.max(30 + batch * 3);
+        let res: RawMutateResponse = run_jxa("Apple Mail", SCRIPT_MUTATE, &payload, timeout)?;
         if !res.ok {
             return Err(MacflyError::ScriptError(res.detail));
         }
