@@ -172,6 +172,10 @@ pub enum PlanOperation {
         playlist: String,
         /// Persistente Track-IDs aus `macfly music tracks`.
         track_ids: Vec<String>,
+        /// Nur mit `true` darf eine schon vorhandene Playlist erweitert werden;
+        /// sonst bricht die Operation ab, bevor etwas geschrieben wird.
+        #[serde(default)]
+        allow_existing: bool,
     },
     /// Verschiebt Dateien oder Ordner in den Papierkorb (Finder, mit „Zurücklegen“); nichts wird gelöscht.
     FilesTrash {
@@ -569,9 +573,13 @@ impl PlanOperation {
             Self::MusicPlaylistAdd {
                 playlist,
                 track_ids,
+                allow_existing,
             } => {
                 lines.push(format!("    Playlist: {playlist}"));
                 lines.push(format!("    Titel:    {}", track_ids.len()));
+                if *allow_existing {
+                    lines.push("    Vorhandene Playlist wird erweitert".to_string());
+                }
             }
             Self::MailFlag { messages, .. } | Self::MailMoveBatch { messages, .. } => {
                 lines.push(format!("    Mails:       {}", messages.len()));
@@ -783,9 +791,15 @@ impl PlanOperation {
             Self::MusicPlaylistAdd {
                 playlist,
                 track_ids,
+                allow_existing,
             } => format!(
-                "[music.playlist_add] {} Titel → Playlist '{playlist}'",
-                track_ids.len()
+                "[music.playlist_add] {} Titel → Playlist '{playlist}'{}",
+                track_ids.len(),
+                if *allow_existing {
+                    " (darf vorhandene erweitern)"
+                } else {
+                    " (nur neu; vorhandene Playlist wird abgelehnt)"
+                }
             ),
             Self::MailCreateMailbox { account, name } => {
                 format!("[mail.create_mailbox] Neues Postfach '{name}' in '{account}'")
@@ -1017,6 +1031,7 @@ impl PlanOperation {
             Self::MusicPlaylistAdd {
                 playlist,
                 track_ids,
+                ..
             } => {
                 if playlist.trim().is_empty() || track_ids.is_empty() {
                     return Err(MacflyError::PlanError(

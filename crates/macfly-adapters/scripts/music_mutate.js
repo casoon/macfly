@@ -20,6 +20,13 @@ function readInput() {
       target = Music.make({ new: "playlist", withProperties: { name: name } });
       created = true;
     } else {
+      if (found.length > 1 || input.allow_existing !== true) {
+        throw new Error(
+          "Playlist '" + name + "' existiert bereits (" + found.length + "x, " +
+            found[0].tracks.length + " Titel im ersten Treffer). Nichts wurde geschrieben. " +
+            "Anderen Namen wählen oder bewusst mit allow_existing=true erweitern."
+        );
+      }
       target = found[0];
     }
     const lib = Music.libraryPlaylists[0];

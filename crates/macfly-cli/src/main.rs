@@ -660,6 +660,9 @@ enum MusicAction {
     Add {
         #[arg(long)]
         playlist: String,
+        /// Eine schon vorhandene Playlist erweitern (sonst Abbruch)
+        #[arg(long)]
+        allow_existing: bool,
         /// Track-IDs aus `macfly music tracks`
         #[arg(required = true)]
         track_ids: Vec<String>,
@@ -3450,6 +3453,7 @@ fn handle_music(cli: &Cli, action: &MusicAction) -> Result<(), MacflyError> {
         }
         MusicAction::Add {
             playlist,
+            allow_existing,
             track_ids,
         } => {
             let store = PlanStore::default_store();
@@ -3462,6 +3466,7 @@ fn handle_music(cli: &Cli, action: &MusicAction) -> Result<(), MacflyError> {
                 operations: vec![PlanOperation::MusicPlaylistAdd {
                     playlist: playlist.clone(),
                     track_ids: track_ids.clone(),
+                    allow_existing: *allow_existing,
                 }],
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;

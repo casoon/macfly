@@ -27,6 +27,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - **Mail:** the default `--scan-limit` of `mail rules check/plan/run` is 5000 (was 500).
+- **Music:** `music_playlist_add` no longer writes into a playlist that already exists. It fails before anything is written and names the existing track count; extend deliberately with `allow_existing: true` (CLI: `macfly music add --allow-existing`). The plan preview shows which mode applies.
+- **Music:** `music_playlists` no longer fails as a whole when a single playlist cannot be read; it reports the number as `skipped_unreadable`.
 
 ## [0.13.0] - 2026-12-02
 

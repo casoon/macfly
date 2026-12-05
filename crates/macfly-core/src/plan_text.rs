@@ -307,13 +307,25 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
         PlanOperation::MusicPlaylistAdd {
             playlist,
             track_ids,
+            allow_existing,
         } => (
-            match lang {
-                Lang::De => format!(
-                    "{} Titel zur Playlist '{playlist}' hinzufügen",
+            match (lang, allow_existing) {
+                (Lang::De, false) => format!(
+                    "{} Titel zur neuen Playlist '{playlist}' hinzufügen (vorhandene wird abgelehnt)",
                     track_ids.len()
                 ),
-                Lang::En => format!("Add {} tracks to playlist '{playlist}'", track_ids.len()),
+                (Lang::De, true) => format!(
+                    "{} Titel zur Playlist '{playlist}' hinzufügen (darf vorhandene erweitern)",
+                    track_ids.len()
+                ),
+                (Lang::En, false) => format!(
+                    "Add {} tracks to new playlist '{playlist}' (existing one is rejected)",
+                    track_ids.len()
+                ),
+                (Lang::En, true) => format!(
+                    "Add {} tracks to playlist '{playlist}' (may extend an existing one)",
+                    track_ids.len()
+                ),
             },
             Vec::new(),
         ),

@@ -33,6 +33,8 @@ pub struct MusicTrack {
 pub struct MusicPlaylistsResult {
     pub schema_version: String,
     pub total_matched: usize,
+    /// Playlists, die Music nicht lesbar lieferte (Anzahl); 0 = Liste vollständig.
+    pub skipped_unreadable: usize,
     pub playlists: Vec<MusicPlaylist>,
 }
 
@@ -133,6 +135,8 @@ fn group_by(
 #[derive(Debug, Deserialize)]
 struct RawPlaylists {
     total_matched: usize,
+    #[serde(default)]
+    skipped_unreadable: Vec<serde_json::Value>,
     playlists: Vec<MusicPlaylist>,
 }
 
@@ -167,6 +171,7 @@ impl MusicAdapter {
         Ok(MusicPlaylistsResult {
             schema_version: "1.0".to_string(),
             total_matched: raw.total_matched,
+            skipped_unreadable: raw.skipped_unreadable.len(),
             playlists: raw.playlists,
         })
     }
@@ -272,10 +277,12 @@ impl MusicAdapter {
             PlanOperation::MusicPlaylistAdd {
                 playlist,
                 track_ids,
+                allow_existing,
             } => serde_json::json!({
                 "action": "music_playlist_add",
                 "playlist": playlist,
                 "track_ids": track_ids,
+                "allow_existing": allow_existing,
             }),
             _ => {
                 return Err(MacflyError::PlanError(

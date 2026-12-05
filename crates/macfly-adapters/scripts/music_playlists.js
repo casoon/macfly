@@ -10,6 +10,7 @@ function readInput() {
   const input = readInput();
   const Music = Application("Music");
   const out = [];
+  const skipped = [];
   const pls = Music.userPlaylists();
   for (let i = 0; i < pls.length; i++) {
     const p = pls[i];
@@ -22,11 +23,19 @@ function readInput() {
     try {
       count = p.tracks.length;
     } catch (_) {}
-    out.push({ name: String(p.name()), kind: kind, track_count: Number(count) });
+    let name;
+    try {
+      name = String(p.name());
+    } catch (e) {
+      skipped.push({ index: i, error: String(e.message || e) });
+      continue;
+    }
+    out.push({ name: name, kind: kind, track_count: Number(count) });
   }
   const limit = Number(input.limit || 0);
   return JSON.stringify({
     total_matched: out.length,
+    skipped_unreadable: skipped,
     playlists: limit > 0 ? out.slice(0, limit) : out,
   });
 })();

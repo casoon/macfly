@@ -448,7 +448,7 @@ pub const ACTION_DOCS: &[ActionDoc] = &[
         action: "music_playlist_add",
         app: "Music",
         summary: "Create a playlist if needed and add library tracks to it.",
-        tips: "`track_ids` are the persistent IDs from `music_tracks`.",
+        tips: "`track_ids` are the persistent IDs from `music_tracks`. Check `music_playlists` first; if it errors, stop instead of planning.",
         fields: &[
             f("playlist", "string", true, "Playlist name"),
             f(
@@ -456,6 +456,12 @@ pub const ACTION_DOCS: &[ActionDoc] = &[
                 "string[]",
                 true,
                 "Persistent track IDs from music_tracks",
+            ),
+            f(
+                "allow_existing",
+                "boolean",
+                false,
+                "Default false: an existing playlist of that name makes the operation fail before anything is written. Set true only to deliberately extend it",
             ),
         ],
         example: r#"{"action":"music_playlist_add","playlist":"Focus","track_ids":["1A2B3C4D"]}"#,
