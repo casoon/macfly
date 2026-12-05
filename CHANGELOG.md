@@ -15,7 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Plans:** `mail_create_mailbox` creates a mail folder (low risk; an existing folder is left alone).
 - **Mail:** large mailboxes: the scan reads whole property columns instead of five events per mail (thousands of mails in seconds), `mail_move_batch` runs in blocks of 10 with a timeout per block, and the new `mail.pacing` settings wait while the Mac or Mail is busy (exit code 0 with "Mail busy, try again later"). Details: [Tidying a Mail Inbox](https://casoon.github.io/macfly/docs/guide/cleaning-up-mail/#large-mailboxes-tens-of-thousands-of-mails).
 - **CLI:** `mail rules check/plan/run` and `plan apply` show a progress bar on stderr (plain lines with `--format json` or `agent`); `mail list` and `mail search` accept `--scan-limit`.
-- **Docs:** guide [Tidying a Mail Inbox](https://casoon.github.io/macfly/docs/guide/cleaning-up-mail/), a cookbook use case for inbox rules, a German start page at `/de/` with a language switch, and page theme 0.23.0.
+- **Docs:** guide [Tidying a Mail Inbox](https://casoon.github.io/macfly/docs/guide/cleaning-up-mail/), a cookbook use case for inbox rules, a German start page at `/de/` with a language switch.
 
 ### Changed
 
@@ -29,6 +29,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **MCP:** the server sends an introduction with the handshake (flow, rules, typical tasks, list of plan operations), and the new `plan_schema` tool plus `macfly plan schema [action]` describe the fields, risk and an example of every plan operation. `SKILL.md` now carries the same reference. Details: [MCP & agents](https://casoon.github.io/macfly/docs/guide/mcp-and-agents/).
 - **MCP:** `mail_list` accepts `scan_limit`, and its description now says that only the newest mails of a mailbox are scanned.
+
+### Changed
+
+- **Pages:** the project site uses the current shared theme (0.23.2).
+
 
 ## [0.12.0] - 2026-12-02
 
