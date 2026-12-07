@@ -198,6 +198,13 @@ Point any MCP-compatible client (Claude Desktop, Cursor, Antigravity, or local L
 }
 ```
 
+**Claude Code plugin:** MCP server, skill and three ready-made commands (`/macfly:mail-triage`, `/macfly:daily-brief`, `/macfly:notes-cleanup`) in one step. Install the `macfly` binary first, then:
+
+```text
+/plugin marketplace add casoon/macfly
+/plugin install macfly@macfly
+```
+
 See [MCP & AI Agents](https://casoon.github.io/macfly/docs/guide/mcp-and-agents/) and [Security Model](https://casoon.github.io/macfly/docs/architecture/security-model/) for details.
 
 ## Author

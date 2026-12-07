@@ -1,0 +1,16 @@
+{
+  "$schema": "https://code.claude.com/schemas/marketplace.json",
+  "name": "macfly",
+  "owner": {
+    "name": "CASOON",
+    "url": "https://github.com/casoon"
+  },
+  "plugins": [
+    {
+      "name": "macfly",
+      "source": "./plugin",
+      "description": "Safe, read-first access to Apple Notes, Mail, Calendar, Reminders and more from Claude Code. Changes only through plans you approve in your terminal."
+    }
+  ],
+  "description": "MacFly: safe, read-first access to Apple Notes, Mail, Calendar, Reminders and more from Claude Code."
+}

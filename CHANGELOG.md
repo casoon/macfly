@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Plugin:** a Claude Code plugin brings the MCP server, the MacFly skill and the commands `/macfly:mail-triage`, `/macfly:daily-brief` and `/macfly:notes-cleanup`. Install with `/plugin marketplace add casoon/macfly`. A test keeps the bundled skill and version in step with the binary. Details: [MCP & agents](https://casoon.github.io/macfly/docs/guide/mcp-and-agents/).
+
 ## [0.14.0] - 2026-12-05
 
 ### Added
