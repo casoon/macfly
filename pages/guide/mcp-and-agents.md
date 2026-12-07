@@ -37,6 +37,25 @@ Silicon** (such as Ollama, LM Studio, `llama.cpp`, or MLX):
 claude mcp add macfly -- macfly mcp --profile default
 ```
 
+Or install the plugin, which brings the MCP server, the skill and three commands
+in one step (the `macfly` binary must already be installed and in your `PATH`):
+
+```text
+/plugin marketplace add casoon/macfly
+/plugin install macfly@macfly
+```
+
+| Command | What it does |
+|---|---|
+| `/macfly:mail-triage [account]` | Measures the inbox, groups by sender, proposes rules and prepares a `mail_move_batch` plan |
+| `/macfly:daily-brief` | Read-only morning briefing from Calendar, Reminders, Mail and Notes |
+| `/macfly:notes-cleanup` | Audits Notes and proposes a cleanup plan |
+
+The plugin changes nothing on its own: every write is still a plan that you
+approve with `macfly plan approve` in your terminal. It does not start a broker;
+to use one, run the plugin's server through your own `claude mcp add` line with
+`--broker` instead.
+
 ### OpenAI Codex CLI
 
 ```bash

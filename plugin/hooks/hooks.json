@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v macfly >/dev/null 2>&1 || echo 'MacFly plugin: the macfly binary is not installed or not in PATH, so its MCP tools will not start. Install it with: cargo install macfly (or the install.sh from https://github.com/casoon/macfly), then restart Claude Code.'"
+          }
+        ]
+      }
+    ]
+  }
+}

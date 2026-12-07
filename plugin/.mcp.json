@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "macfly": {
+      "command": "macfly",
+      "args": ["mcp"]
+    }
+  }
+}
