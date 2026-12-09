@@ -336,6 +336,9 @@ enum MailRulesAction {
         /// Vertrauen entziehen (danach braucht jeder Plan wieder deine Freigabe)
         #[arg(long)]
         revoke: bool,
+        /// Alle Regeln mit allen Absendern anzeigen (Standard: Zusammenfassung und Änderungen)
+        #[arg(long)]
+        details: bool,
     },
     /// Wie `plan`, führt den Plan aber sofort aus, wenn dem Regelsatz vertraut wird (für geplante Aufgaben)
     Run {
@@ -2257,7 +2260,11 @@ fn handle_mail_rules(
                 *ttl_days,
             );
         }
-        MailRulesAction::Trust { max_mails, revoke } => {
+        MailRulesAction::Trust {
+            max_mails,
+            revoke,
+            details,
+        } => {
             return handle_mail_rules_trust(
                 cli,
                 adapter,
@@ -2265,6 +2272,7 @@ fn handle_mail_rules(
                 profile,
                 *max_mails,
                 *revoke,
+                *details,
             );
         }
     };
@@ -2815,6 +2823,64 @@ fn handle_mail_rules_add(
 }
 
 /// `macfly mail rules trust`: Regelsatz bestätigen oder Vertrauen entziehen.
+/// Eine Regel in einer Zeile: Name, Quelle → Ziel und die Kriterien.
+fn rule_line(r: &macfly_core::config::MailRule) -> String {
+    let what = [
+        (!r.sender_contains.is_empty())
+            .then(|| format!("Absender: {}", r.sender_contains.join(", "))),
+        (!r.subject_contains.is_empty())
+            .then(|| format!("Betreff: {}", r.subject_contains.join(", "))),
+        (!r.subject_excludes.is_empty())
+            .then(|| format!("außer Betreff: {}", r.subject_excludes.join(", "))),
+        r.older_than_days.map(|d| format!("älter als {d} Tage")),
+        r.only_read.then(|| "nur gelesene".to_string()),
+        r.list_unsubscribe.map(|u| {
+            if u {
+                "mit Abmelde-Link (List-Unsubscribe)".to_string()
+            } else {
+                "ohne Abmelde-Link".to_string()
+            }
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("; ");
+    format!(
+        "{}: {}/{} → {}  [{what}]",
+        r.name, r.account, r.mailbox, r.move_to
+    )
+}
+
+/// Eine Zeile je Zielpostfach: wie viele Regeln und Absender dorthin sortieren, wie viele Mails jetzt.
+fn print_trust_summary(
+    rules: &[macfly_core::config::MailRule],
+    reports: &[mail_rules::RuleReport],
+) {
+    let mut per_target: std::collections::BTreeMap<(&str, &str), (usize, usize, usize)> =
+        std::collections::BTreeMap::new();
+    for r in rules {
+        let e = per_target
+            .entry((r.account.as_str(), r.move_to.as_str()))
+            .or_default();
+        e.0 += 1;
+        e.1 += r.sender_contains.len();
+        e.2 += reports
+            .iter()
+            .filter(|rep| rep.rule == r.name)
+            .map(|rep| rep.matched)
+            .sum::<usize>();
+    }
+    let width = per_target
+        .keys()
+        .map(|(_, t)| t.chars().count())
+        .max()
+        .unwrap_or(0);
+    for ((_, target), (n, senders, mails)) in per_target {
+        println!("  {target:<width$}  {n} Regeln, {senders} Absender, jetzt {mails} Mails");
+    }
+}
+
 fn handle_mail_rules_trust(
     cli: &Cli,
     adapter: &MailAdapter,
@@ -2822,6 +2888,7 @@ fn handle_mail_rules_trust(
     profile: &macfly_core::config::ProfileConfig,
     max_mails: usize,
     revoke: bool,
+    details: bool,
 ) -> Result<(), MacflyError> {
     if revoke {
         let had = mail_trust::revoke(profile_name)?;
@@ -2863,36 +2930,40 @@ fn handle_mail_rules_trust(
         &|_| {},
     )?;
     let hash = mail_trust::rules_hash(profile_name, rules)?;
+    let previous = mail_trust::load(profile_name)?.map(|t| t.rules);
     println!(
         "Regelsatz für Profil '{profile_name}' ({} Regeln):",
         rules.len()
     );
-    for r in rules {
-        let what = [
-            (!r.sender_contains.is_empty())
-                .then(|| format!("Absender: {}", r.sender_contains.join(", "))),
-            (!r.subject_contains.is_empty())
-                .then(|| format!("Betreff: {}", r.subject_contains.join(", "))),
-            (!r.subject_excludes.is_empty())
-                .then(|| format!("außer Betreff: {}", r.subject_excludes.join(", "))),
-            r.older_than_days.map(|d| format!("älter als {d} Tage")),
-            r.only_read.then(|| "nur gelesene".to_string()),
-            r.list_unsubscribe.map(|u| {
-                if u {
-                    "mit Abmelde-Link (List-Unsubscribe)".to_string()
-                } else {
-                    "ohne Abmelde-Link".to_string()
+    print_trust_summary(rules, &out.rules);
+    match previous.as_deref() {
+        Some(prev) if !prev.is_empty() => {
+            let changes = mail_trust::rule_changes(prev, rules);
+            if changes.added_or_changed.is_empty() && changes.removed.is_empty() {
+                println!("\nSeit dem letzten Vertrauen unverändert.");
+            } else {
+                println!("\nNeu oder geändert seit dem letzten Vertrauen:");
+                for r in rules
+                    .iter()
+                    .filter(|r| changes.added_or_changed.contains(&r.name))
+                {
+                    println!("  • {}", rule_line(r));
                 }
-            }),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("; ");
-        println!(
-            "  • {}: {}/{} → {}  [{what}]",
-            r.name, r.account, r.mailbox, r.move_to
-        );
+                if !changes.removed.is_empty() {
+                    println!("Entfernt: {}", changes.removed.join(", "));
+                }
+            }
+        }
+        _ if !details => println!(
+            "\nKeine Vergleichsbasis (erstes Vertrauen mit dieser Version); `--details` zeigt alle Regeln."
+        ),
+        _ => {}
+    }
+    if details {
+        println!("\nAlle Regeln:");
+        for r in rules {
+            println!("  • {}", rule_line(r));
+        }
     }
     let total: usize = out.hits.iter().map(|h| h.messages.len()).sum();
     println!("\nAktuell würden {total} Mails verschoben (Probelauf, nichts geändert).");
@@ -2948,6 +3019,7 @@ fn handle_mail_rules_trust(
         rules_hash: hash,
         max_mails,
         trusted_at_unix: macfly_core::plan::now_unix(),
+        rules: rules.to_vec(),
     })?;
     println!("Vertrauen gespeichert (bis {max_mails} Mails je Lauf).");
     Ok(())

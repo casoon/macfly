@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - **CLI:** runemark 1.0 (was 0.12).
+- **CLI:** `mail rules trust` prints one line per target folder (rules, senders, mails now) and lists only the rules that are new or changed since the last trust, instead of every rule with all senders; `--details` shows them all. The trust file now keeps a copy of the trusted rules for that comparison; the hash and the approval are unchanged.
 - **CLI:** `mail rules check/plan/run` and `plan apply` show steps (read mailboxes and check rules, move mails) with a spinner and the result per step instead of a progress bar; pauses of a busy Mac appear as notices, in a pipe or log each step is two lines plus block lines.
 
 ### Added

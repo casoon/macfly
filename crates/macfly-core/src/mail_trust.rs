@@ -24,6 +24,9 @@ pub struct MailRulesTrust {
     pub rules_hash: String,
     pub max_mails: usize,
     pub trusted_at_unix: u64,
+    /// Die Regeln zum Zeitpunkt des Vertrauens, damit `trust` später zeigen kann, was sich geändert hat.
+    #[serde(default)]
+    pub rules: Vec<MailRule>,
 }
 
 /// Hash über Profilname und alle Regeln (Reihenfolge zählt: die erste passende Regel gewinnt).
@@ -39,6 +42,32 @@ impl MailRulesTrust {
     pub fn matches(&self, profile_name: &str, rules: &[MailRule]) -> bool {
         self.profile == profile_name
             && rules_hash(profile_name, rules).is_ok_and(|h| h == self.rules_hash)
+    }
+}
+
+/// Unterschied zwischen dem zuletzt vertrauten und dem aktuellen Regelsatz (Vergleich nach Name).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RuleChanges {
+    /// Neue oder geänderte Regeln.
+    pub added_or_changed: Vec<String>,
+    /// Regeln, die es nicht mehr gibt.
+    pub removed: Vec<String>,
+}
+
+pub fn rule_changes(previous: &[MailRule], current: &[MailRule]) -> RuleChanges {
+    let added_or_changed = current
+        .iter()
+        .filter(|r| previous.iter().find(|p| p.name == r.name) != Some(*r))
+        .map(|r| r.name.clone())
+        .collect();
+    let removed = previous
+        .iter()
+        .filter(|p| !current.iter().any(|r| r.name == p.name))
+        .map(|p| p.name.clone())
+        .collect();
+    RuleChanges {
+        added_or_changed,
+        removed,
     }
 }
 
@@ -125,6 +154,7 @@ mod tests {
             rules_hash: rules_hash("default", &rules).unwrap(),
             max_mails: 200,
             trusted_at_unix: 1,
+            rules: rules.clone(),
         };
         assert!(trust.matches("default", &rules));
         assert!(!trust.matches("other", &rules));
@@ -140,6 +170,21 @@ mod tests {
     }
 
     #[test]
+    fn rule_changes_lists_new_changed_and_removed_rules() {
+        let old = vec![
+            rule("a", "@a.de", "X"),
+            rule("b", "@b.de", "Y"),
+            rule("c", "@c.de", "Z"),
+        ];
+        let mut new = vec![rule("a", "@a.de", "X"), rule("b", "@b.de", "Other")];
+        new.push(rule("d", "@d.de", "Z"));
+        let ch = rule_changes(&old, &new);
+        assert_eq!(ch.added_or_changed, vec!["b", "d"]);
+        assert_eq!(ch.removed, vec!["c"]);
+        assert_eq!(rule_changes(&new, &new), RuleChanges::default());
+    }
+
+    #[test]
     fn trust_round_trips_and_can_be_revoked() {
         let dir = std::env::temp_dir().join(format!("macfly-trust-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -149,6 +194,7 @@ mod tests {
             rules_hash: "sha256:abc".to_string(),
             max_mails: 50,
             trusted_at_unix: 7,
+            rules: Vec::new(),
         };
         save_to(&dir, &t).unwrap();
         assert_eq!(load_from(&dir, "default").unwrap(), Some(t));
