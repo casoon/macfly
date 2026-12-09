@@ -10,6 +10,7 @@ use macfly_core::error::MacflyError;
 use macfly_core::model::MailMessageSummary;
 use macfly_core::plan::{MailRef, PlanOperation};
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::mail::{ListMailQuery, MailAdapter, MailProgress, ScanOptions, age_days, today_days};
 use crate::pacing::{Pacing, wait_until_calm};
@@ -277,10 +278,16 @@ pub fn evaluate(
     let pacing = Pacing::from(&profile.mail.pacing);
     calm(&pacing, on_progress)?;
     let overview = adapter.overview(profile_name, profile)?;
-    let target_exists = |account: &str, mailbox: &str| {
-        overview.mailboxes.iter().any(|b| {
-            b.account.eq_ignore_ascii_case(account) && b.name.eq_ignore_ascii_case(mailbox)
-        })
+    // Mail speichert Umlaute oft zerlegt (a + U+0308), die Config meist zusammengesetzt (ä).
+    // Verglichen wird daher normalisiert; verschoben wird mit dem Namen, den Mail kennt.
+    let find_mailbox = |account: &str, mailbox: &str| {
+        overview
+            .mailboxes
+            .iter()
+            .find(|b| {
+                b.account.eq_ignore_ascii_case(account) && same_mailbox_name(&b.name, mailbox)
+            })
+            .map(|b| b.name.clone())
     };
 
     let with_unsubscribe = rules.iter().any(|r| r.list_unsubscribe.is_some());
@@ -359,7 +366,11 @@ pub fn evaluate(
 
     let mut reports = Vec::new();
     for h in &mut hits {
-        let target_missing = !target_exists(&h.account, &h.to_mailbox);
+        let target = find_mailbox(&h.account, &h.to_mailbox);
+        let target_missing = target.is_none();
+        if let Some(name) = target {
+            h.to_mailbox = name;
+        }
         reports.push(RuleReport {
             rule: h.rule.clone(),
             account: h.account.clone(),
@@ -476,8 +487,21 @@ pub fn to_operations(hits: &[RuleHit]) -> Vec<PlanOperation> {
         .collect()
 }
 
+/// Postfachnamen gleich, unabhängig von Groß-/Kleinschreibung und Unicode-Normalform.
+fn same_mailbox_name(a: &str, b: &str) -> bool {
+    let fold = |s: &str| s.nfc().collect::<String>().to_lowercase();
+    fold(a) == fold(b)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mailbox_names_ignore_unicode_form_and_case() {
+        assert!(super::same_mailbox_name("Vertra\u{308}ge", "Vertr\u{e4}ge"));
+        assert!(super::same_mailbox_name("INBOX", "inbox"));
+        assert!(!super::same_mailbox_name("Vertraege", "Vertr\u{e4}ge"));
+    }
+
     use super::*;
     use crate::mail::days_from_civil;
 
