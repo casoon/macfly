@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - **CLI:** runemark 1.0 (was 0.12).
+- **CLI:** `mail rules check/plan/run` and `plan apply` show steps (read mailboxes and check rules, move mails) with a spinner and the result per step instead of a progress bar; pauses of a busy Mac appear as notices, in a pipe or log each step is two lines plus block lines.
 
 ### Added
 

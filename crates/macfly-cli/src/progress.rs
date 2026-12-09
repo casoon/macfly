@@ -1,94 +1,86 @@
-//! Fortschrittsanzeige auf stderr für lange Mail-Läufe (Scan und Verschiebe-Blöcke).
+//! Schrittanzeige auf stderr für lange Mail-Läufe (Scan und Verschieben).
 //!
-//! Auf einem Terminal ein Balken mit Statuszeile, sonst (Pipe, Log, `--format json|agent`)
-//! einfache Zeilen. stdout bleibt unberührt, JSON-Ausgaben bleiben sauber.
+//! Auf einem Terminal ein Schritt mit Spinner, sonst (Pipe, Log, `--format json|agent`)
+//! zwei Zeilen je Schritt. stdout bleibt unberührt, JSON-Ausgaben bleiben sauber.
 
-use std::cell::Cell;
 use std::io::IsTerminal;
 
 use macfly_adapters::mail::MailProgress;
 use macfly_adapters::pacing::PacingEvent;
 use macfly_core::plan_text::Lang;
-use runemark::{ColorMode, Console, ProgressMode, ProgressSink, TerminalProgress, Tone, Verdict};
+use runemark::{ColorMode, Console, ProgressMode, TaskSink, TerminalTasks, Tone, Verdict};
 
 pub struct CliProgress {
-    sink: TerminalProgress,
+    sink: TerminalTasks,
     lang: Lang,
-    position: Cell<u64>,
-    scans: Cell<u64>,
 }
 
 impl CliProgress {
-    /// Startet eine Anzeige mit `total` Arbeitseinheiten (Postfach-Scans oder zu verschiebende Mails).
-    pub fn start(color: ColorMode, pretty: bool, total: u64, message: &str) -> Self {
-        // Nicht-pretty-Formate bekommen nie einen Balken, nur Zeilen auf stderr.
+    /// Beginnt einen Schritt namens `label`.
+    pub fn start(color: ColorMode, pretty: bool, label: &str) -> Self {
+        // Nicht-pretty-Formate bekommen nie einen Spinner, nur Zeilen auf stderr.
         let is_terminal = pretty && std::io::stderr().is_terminal();
-        let sink =
-            TerminalProgress::stderr(ProgressMode::Auto, Console::stderr(color), is_terminal);
-        sink.start(total, message);
+        let sink = TerminalTasks::stderr(ProgressMode::Auto, Console::stderr(color), is_terminal);
+        sink.begin(label);
         Self {
             sink,
             lang: Lang::detect(),
-            position: Cell::new(0),
-            scans: Cell::new(0),
-        }
-    }
-
-    fn status(&self, position: Option<u64>, tone: Tone, text: &str) {
-        if let Some(p) = position {
-            self.position.set(p);
-        }
-        self.sink.advance(self.position.get(), text);
-        if !self.sink.is_interactive() {
-            self.sink.notice(tone, text);
         }
     }
 
     pub fn event(&self, event: &MailProgress) {
         match event {
-            MailProgress::Scanning { account, mailbox } => {
-                let text = self.lang.t(
-                    &format!("arbeite: lese {account} / {mailbox}"),
-                    &format!("working: reading {account} / {mailbox}"),
+            // Auf einem Terminal zeigt der Schritt den Lauf; in Logs sind Blöcke nützliche Zeilen.
+            MailProgress::Scanning { account, mailbox } if !self.sink.is_interactive() => {
+                self.sink.notice(
+                    Tone::Info,
+                    &self.lang.t(
+                        &format!("lese {account} / {mailbox}"),
+                        &format!("reading {account} / {mailbox}"),
+                    ),
                 );
-                // Jeder Scan zählt als eine Einheit; der Balken rückt beim Start des nächsten vor.
-                let scans = self.scans.get();
-                self.scans.set(scans + 1);
-                self.status(Some(scans), Tone::Info, &text);
             }
             MailProgress::Moved {
                 block,
                 blocks,
                 moved,
                 total,
-            } => {
-                let text = self.lang.t(
-                    &format!("arbeite: Block {block}/{blocks}, {moved}/{total} Mails verschoben"),
-                    &format!("working: block {block}/{blocks}, {moved}/{total} mails moved"),
+            } if !self.sink.is_interactive() => {
+                self.sink.notice(
+                    Tone::Info,
+                    &self.lang.t(
+                        &format!("Block {block}/{blocks}, {moved}/{total} Mails verschoben"),
+                        &format!("block {block}/{blocks}, {moved}/{total} mails moved"),
+                    ),
                 );
-                self.status(Some(*moved as u64), Tone::Info, &text);
             }
             MailProgress::Pacing(PacingEvent::Paused { reading, .. }) => {
-                let text = self.lang.t(
-                    &format!(
-                        "pausiert: Mac ausgelastet (Last {:.1} auf {} Kernen, Mail antwortet in {:.1} s)",
-                        reading.load, reading.cores, reading.probe_secs
+                self.sink.notice(
+                    Tone::Warning,
+                    &self.lang.t(
+                        &format!(
+                            "pausiert: Mac ausgelastet (Last {:.1} auf {} Kernen, Mail antwortet in {:.1} s)",
+                            reading.load, reading.cores, reading.probe_secs
+                        ),
+                        &format!("paused: Mac busy ({reading})"),
                     ),
-                    &format!("paused: Mac busy ({reading})"),
                 );
-                self.status(None, Tone::Warning, &text);
             }
             MailProgress::Pacing(PacingEvent::Resumed { waited_secs }) => {
-                let text = self.lang.t(
-                    &format!("arbeite: weiter nach {waited_secs} s Pause"),
-                    &format!("working: resumed after {waited_secs} s"),
+                self.sink.notice(
+                    Tone::Info,
+                    &self.lang.t(
+                        &format!("weiter nach {waited_secs} s Pause"),
+                        &format!("resumed after {waited_secs} s"),
+                    ),
                 );
-                self.status(None, Tone::Info, &text);
             }
+            MailProgress::Scanning { .. } | MailProgress::Moved { .. } => {}
         }
     }
 
-    pub fn finish(&self, verdict: Verdict, message: &str) {
-        self.sink.finish(verdict, message);
+    /// Schließt den Schritt; `detail` steht in Klammern hinter dem Namen.
+    pub fn finish(&self, verdict: Verdict, detail: &str) {
+        self.sink.finish(verdict, detail);
     }
 }
