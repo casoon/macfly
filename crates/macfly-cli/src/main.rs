@@ -2165,8 +2165,7 @@ fn run_apply(
         CliProgress::start(
             cli.color.into(),
             matches!(cli.format, OutputFormat::Pretty),
-            mails as u64,
-            &lang.t("Verschiebe Mails …", "Moving mails …"),
+            &lang.t("Mails verschieben", "Move mails"),
         )
     });
     let report = match apply_approved_plan_with_progress(
@@ -2185,13 +2184,16 @@ fn run_apply(
     ) {
         Ok(report) => {
             if let Some(p) = &progress {
-                p.finish(Verdict::Passed, &lang.t("Mails verschoben", "Mails moved"));
+                p.finish(
+                    Verdict::Passed,
+                    &lang.t(&format!("{mails} Mails"), &format!("{mails} mails")),
+                );
             }
             report
         }
         Err(e) => {
             if let Some(p) = &progress {
-                p.finish(Verdict::Warning, &lang.t("Abgebrochen", "Stopped"));
+                p.finish(Verdict::Failed, &lang.t("abgebrochen", "stopped"));
             }
             return Err(e);
         }
@@ -2267,17 +2269,14 @@ fn handle_mail_rules(
         }
     };
     let pretty = matches!(cli.format, OutputFormat::Pretty);
-    let sources = rules
-        .iter()
-        .map(|r| (&r.account, &r.mailbox))
-        .collect::<std::collections::BTreeSet<_>>()
-        .len();
     let lang = Lang::detect();
     let scan_progress = CliProgress::start(
         cli.color.into(),
         pretty,
-        sources as u64,
-        &lang.t("Prüfe Mail-Regeln …", "Checking mail rules …"),
+        &lang.t(
+            "Postfächer lesen und Regeln prüfen",
+            "Read mailboxes and check rules",
+        ),
     );
     let out = match mail_rules::evaluate(
         adapter,
@@ -2289,11 +2288,15 @@ fn handle_mail_rules(
     ) {
         Ok(out) => out,
         Err(e) => {
-            scan_progress.finish(Verdict::Warning, &lang.t("Abgebrochen", "Stopped"));
+            scan_progress.finish(Verdict::Failed, &lang.t("abgebrochen", "stopped"));
             return Err(e);
         }
     };
-    scan_progress.finish(Verdict::Passed, &lang.t("Regeln geprüft", "Rules checked"));
+    let scanned: usize = out.scanned.iter().map(|(_, _, n)| n).sum();
+    scan_progress.finish(
+        Verdict::Passed,
+        &lang.t(&format!("{scanned} Mails"), &format!("{scanned} mails")),
+    );
     let total: usize = out.hits.iter().map(|h| h.messages.len()).sum();
     let trust = mail_trust::load(profile_name)?;
     let trusted = trust.as_ref().filter(|t| t.matches(profile_name, rules));
@@ -2406,8 +2409,7 @@ fn handle_mail_rules(
             let move_progress = CliProgress::start(
                 cli.color.into(),
                 pretty,
-                total as u64,
-                &lang.t("Verschiebe Mails …", "Moving mails …"),
+                &lang.t("Mails verschieben", "Move mails"),
             );
             let report = match apply_approved_plan_with_progress(
                 &store,
@@ -2421,11 +2423,14 @@ fn handle_mail_rules(
             ) {
                 Ok(report) => report,
                 Err(e) => {
-                    move_progress.finish(Verdict::Warning, &lang.t("Abgebrochen", "Stopped"));
+                    move_progress.finish(Verdict::Failed, &lang.t("abgebrochen", "stopped"));
                     return Err(e);
                 }
             };
-            move_progress.finish(Verdict::Passed, &lang.t("Mails verschoben", "Mails moved"));
+            move_progress.finish(
+                Verdict::Passed,
+                &lang.t(&format!("{total} Mails"), &format!("{total} mails")),
+            );
             let done = store.load(&plan.plan_id)?;
             summary.applied = true;
             summary.moved = moved_per_mailbox(&done);
