@@ -8,6 +8,7 @@ export default defineConfig({
   integrations: [
     casoonPages({
       name: 'MacFly',
+      casoon: { path: '/ki-automatisierung/', label: 'KI-Automatisierung' },
       description:
         'Let AI work with your Mac. On your terms. A controlled, local AI access layer for Apple Notes, Mail, Contacts, Calendar, Reminders, Safari, and Shortcuts.',
       tagline: 'Let AI work with your Mac. On your terms.',
