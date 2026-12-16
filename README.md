@@ -51,8 +51,8 @@ MacFly is a **Controlled AI Access Layer** for macOS in pure Rust — giving AI 
 ## Installation & quick start
 
 ```sh
-# Direct macOS binary installer (no Rust/Cargo required, SHA-256 verified):
-curl -fsSL https://raw.githubusercontent.com/casoon/macfly/main/install.sh | bash
+# Prebuilt macOS binary (Apple Silicon and Intel, no Rust/Cargo required, SHA-256 verified):
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/casoon/macfly/releases/latest/download/macfly-installer.sh | sh
 
 # Or install via Cargo:
 cargo install macfly
@@ -61,12 +61,16 @@ macfly doctor
 macfly config init   # asks for the security preset (strict / balanced / open)
 ```
 
+The installer puts `macfly` into `~/.local/bin`, adding that directory to `PATH` if it is
+missing. Set `MACFLY_UNMANAGED_INSTALL=<dir>` to install into another directory without
+touching `PATH`. To pin a release, replace `latest/download` with `download/vX.Y.Z`.
+
 Official binaries come only from the GitHub releases of `casoon/macfly` — built
-there by the release workflow, never on a developer machine. To verify a
-download by hand, check the hash and the signed build provenance:
+there by the release workflow, never on a developer machine. Each release lists the SHA-256
+of every file in `sha256.sum` and carries signed build provenance. To verify a download by hand:
 
 ```sh
-shasum -a 256 -c SHA256SUMS --ignore-missing
+shasum -a 256 -c macfly-aarch64-apple-darwin.tar.gz.sha256
 gh attestation verify macfly-aarch64-apple-darwin.tar.gz --repo casoon/macfly
 ```
 

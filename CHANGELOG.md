@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Releases:** releases are built by dist; the archives keep their names, but `macfly` now sits in a folder `macfly-<target>/` together with README, licences and changelog, and the combined checksum file is `sha256.sum` instead of `SHA256SUMS`. `install.sh` hands over to the release installer and still honours `MACFLY_VERSION` and `INSTALL_DIR`.
 - **Pages:** the project site uses the current shared theme (0.27.0).
 - **Pages:** the footer links the matching CASOON service page.
 - **CLI:** runemark 1.0 (was 0.12).
@@ -18,6 +19,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Install:** every release ships a shell installer (`macfly-installer.sh`) that verifies the SHA-256 checksum and installs into `~/.local/bin`. Details: [Getting Started](https://casoon.github.io/macfly/docs/guide/getting-started/).
+- **Releases:** a CycloneDX SBOM (`macfly.cdx.xml`), binaries built with `cargo auditable`, and signed build provenance for every release file including the installer.
 - **Plugin:** a Claude Code plugin brings the MCP server, the MacFly skill and the commands `/macfly:mail-triage`, `/macfly:daily-brief` and `/macfly:notes-cleanup`. Install with `/plugin marketplace add casoon/macfly`. A test keeps the bundled skill and version in step with the binary. Details: [MCP & agents](https://casoon.github.io/macfly/docs/guide/mcp-and-agents/).
 
 ## [0.14.0] - 2026-12-05
