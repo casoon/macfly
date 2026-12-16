@@ -8,13 +8,15 @@ order: 1
 
 ### Direct binary installer (recommended — no Rust/Cargo required)
 
-Downloads the prebuilt macOS binary (`aarch64-apple-darwin` or `x86_64-apple-darwin`) from GitHub Releases, verifies its SHA-256 checksum against `SHA256SUMS`, and installs to `~/.local/bin/macfly`:
+Downloads the prebuilt macOS binary (`aarch64-apple-darwin` or `x86_64-apple-darwin`) from the latest GitHub release, verifies its SHA-256 checksum, and installs to `~/.local/bin/macfly`, adding that directory to `PATH` if it is missing:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/casoon/macfly/main/install.sh | bash
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/casoon/macfly/releases/latest/download/macfly-installer.sh | sh
 ```
 
-Optional environment overrides: `MACFLY_VERSION=v0.4.0` and `INSTALL_DIR=/usr/local/bin`.
+Set `MACFLY_UNMANAGED_INSTALL=/usr/local/bin` to install into another directory without touching `PATH`. To pin a release, replace `latest/download` with `download/vX.Y.Z`. The older `install.sh` link still works and hands over to this installer; it accepts `MACFLY_VERSION` and `INSTALL_DIR`.
+
+Each release also lists the SHA-256 of every file in `sha256.sum` and carries signed build provenance; check a download by hand with `gh attestation verify macfly-aarch64-apple-darwin.tar.gz --repo casoon/macfly`.
 
 ### Via Cargo or from source
 

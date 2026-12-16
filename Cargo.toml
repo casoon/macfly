@@ -28,3 +28,7 @@ serde_json = "1"
 sha2 = "0.10"
 unicode-normalization = "0.1"
 thiserror = "2"
+
+# The profile dist builds release binaries with.
+[profile.dist]
+inherits = "release"
