@@ -120,7 +120,7 @@ fn group_key(op: &PlanOperation) -> Option<String> {
         PlanOperation::NotesDeleteEmptyFolder { .. } => Some("notes_delete_folder".to_string()),
         PlanOperation::MailMarkRead { read, .. } => Some(format!("mail_mark_read_{read}")),
         PlanOperation::MailMove { .. } => Some("mail_move".to_string()),
-        PlanOperation::RemindersCreate { .. } => Some("reminders_create".to_string()),
+        PlanOperation::RemindersCreate(_) => Some("reminders_create".to_string()),
         _ => None,
     }
 }
@@ -286,11 +286,13 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
                 limited(lang, lines),
             )
         }
-        PlanOperation::RemindersCreate { .. } => {
+        PlanOperation::RemindersCreate(_) => {
             let lines = slice
                 .iter()
                 .filter_map(|o| match o {
-                    PlanOperation::RemindersCreate { title, .. } => Some(format!("'{title}'")),
+                    PlanOperation::RemindersCreate(r) => {
+                        Some(format!("'{}'{}", r.title, r.extras(lang)))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -450,36 +452,34 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
                 reminders.iter().map(|r| format!("'{}'", r.title)).collect(),
             ),
         ),
-        PlanOperation::CalendarCreateEvent {
-            calendar,
-            title,
-            start,
-            end,
-            location,
-            notes,
-        } => {
-            let mut lines = vec![format!("{start} – {end}")];
-            if let Some(c) = calendar {
-                lines.push(format!("{}: {c}", lang.t("Kalender", "Calendar")));
-            }
-            if let Some(l) = location {
-                lines.push(format!("{}: {l}", lang.t("Ort", "Location")));
-            }
-            if let Some(n) = notes {
-                lines.push(format!("{}: {n}", lang.t("Notiz", "Notes")));
-            }
+        PlanOperation::CalendarCreateEvent(e) => {
+            let mut lines = e.lines(lang);
             lines.push(lang.t(
                 "Ohne Teilnehmer: es werden keine Einladungen verschickt.",
                 "No attendees: no invitations are sent.",
             ));
             (
                 match lang {
-                    Lang::De => format!("Termin '{title}' anlegen"),
-                    Lang::En => format!("Create event '{title}'"),
+                    Lang::De => format!("Termin '{}' anlegen", e.title),
+                    Lang::En => format!("Create event '{}'", e.title),
                 },
                 lines,
             )
         }
+        PlanOperation::CalendarUpdateEvent(e) => (
+            match lang {
+                Lang::De => format!("Termin '{}' ändern", e.title),
+                Lang::En => format!("Change event '{}'", e.title),
+            },
+            e.lines(lang),
+        ),
+        PlanOperation::CalendarDeleteEvent(e) => (
+            match lang {
+                Lang::De => format!("Termin '{}' löschen", e.title),
+                Lang::En => format!("Delete event '{}'", e.title),
+            },
+            e.lines(lang),
+        ),
         PlanOperation::PhotosImport {
             source_dir,
             album,

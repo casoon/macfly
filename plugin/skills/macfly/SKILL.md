@@ -51,6 +51,8 @@ macfly --profile default mail export --output ./mail-export --query "<query>"
 macfly --profile default --format agent contacts search "<query>"
 macfly --profile default --format agent contacts audit
 macfly --profile default --format agent calendar events --days 7
+macfly --profile default --format agent calendar list
+macfly --profile default --format agent calendar conflicts --days 14
 macfly --profile default --format agent reminders list --overdue
 macfly --profile default --format agent safari tabs
 macfly --profile default --format agent photos albums
@@ -249,13 +251,16 @@ Fields:
 Example: `{"action":"mail_save_attachments","account":"iCloud","mailbox":"INBOX","messages":[{"local_id":"122193","subject":"Invoice 2026-11"}],"destination":"~/Documents/Invoices","ext":["pdf"]}`
 
 ### `reminders_create` — Reminders (risk: low)
-Create a reminder.
-List names come from `reminders_list`.
+Create a reminder, optionally with a due date that also notifies.
+List names come from `reminders_list`; an unknown list is an error. Times are local, without time zone. The notification comes at `due`; a separate notification time is not possible, use a second reminder or a calendar alert.
 Fields:
 - `list` (string, optional): Reminders list; omit for the default list
 - `title` (string, required): Title
 - `notes` (string, optional): Notes text
-Example: `{"action":"reminders_create","list":"Work","title":"Send invoice","notes":"Client X"}`
+- `due` (string, optional): Due date and notification YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day
+- `priority` (low|medium|high, optional): Priority
+- `flagged` (boolean, optional): Flag the reminder
+Example: `{"action":"reminders_create","list":"Work","title":"Send invoice","notes":"Client X","due":"2026-12-24T09:00"}`
 
 ### `reminders_complete` — Reminders (risk: low)
 Complete reminders (or reopen them).
@@ -282,15 +287,46 @@ Example: `{"action":"reminders_move","reminders":[{"id":"x-apple-reminder://..."
 
 ### `calendar_create_event` — Calendar (risk: low)
 Create a calendar event. No attendees, no invitations are sent.
-`start` and `end` are local time `YYYY-MM-DDTHH:MM[:SS]`.
+Pick the calendar from `calendar_list`. Times are local `YYYY-MM-DDTHH:MM[:SS]`; with `all_day` use plain dates. If the created plan has `warnings` (e.g. the same event already exists), show them to the user before applying. The result contains the `uid`.
 Fields:
-- `calendar` (string, optional): Calendar name; omit for the default calendar
+- `calendar` (string, optional): Calendar name; omit for the first writable calendar (`default` in calendar_list)
 - `title` (string, required): Title
 - `start` (string, required): Start, e.g. 2026-12-03T14:00
-- `end` (string, required): End, e.g. 2026-12-03T15:00
+- `end` (string, optional): End, e.g. 2026-12-03T15:00; required unless all_day (then the last day, default: the start day)
+- `all_day` (boolean, optional): All-day event
 - `location` (string, optional): Location
 - `notes` (string, optional): Notes
-Example: `{"action":"calendar_create_event","title":"Planning","start":"2026-12-03T14:00","end":"2026-12-03T15:00"}`
+- `alerts` ({minutes_before | at}[], optional): Alerts: minutes before the start (all-day: before 00:00, so 900 = 9:00 the day before) or a fixed time YYYY-MM-DDTHH:MM. Calendar ignores alert sounds set by scripts, so there is no sound field
+- `recurrence` (string, optional): iCalendar RRULE, e.g. FREQ=WEEKLY;BYDAY=MO;COUNT=10
+- `url` (string, optional): URL
+Example: `{"action":"calendar_create_event","calendar":"Work","title":"Planning","start":"2026-12-03T14:00","end":"2026-12-03T15:00","alerts":[{"minutes_before":1440},{"minutes_before":15}]}`
+
+### `calendar_update_event` — Calendar (risk: medium)
+Change time, text or alerts of an event without attendees.
+`calendar`, `uid` and `title` come from `calendar_events`; the title is a safety check. Set only the fields to change. Events with attendees and read-only calendars are refused.
+Fields:
+- `calendar` (string, required): Calendar of the event
+- `uid` (string, required): uid from calendar_events
+- `title` (string, required): Current title
+- `new_title` (string, optional): New title
+- `start` (string, optional): New start (all-day: YYYY-MM-DD); without `end` the duration stays
+- `end` (string, optional): New end (all-day: last day)
+- `location` (string, optional): New location
+- `notes` (string, optional): New notes (replaces the old ones)
+- `url` (string, optional): New URL
+- `alerts` ({minutes_before | at}[], optional): Alerts to add, as in calendar_create_event; existing ones stay (scripts cannot remove them)
+- `whole_series` (boolean, optional): Required for recurring events: the change applies to every occurrence
+Example: `{"action":"calendar_update_event","calendar":"Work","uid":"ABC-123","title":"Planning","alerts":[{"minutes_before":60}]}`
+
+### `calendar_delete_event` — Calendar (risk: high)
+Delete an event without attendees (final, Calendar has no Trash).
+Always needs the user's approval. `calendar`, `uid` and `title` come from `calendar_events`.
+Fields:
+- `calendar` (string, required): Calendar of the event
+- `uid` (string, required): uid from calendar_events
+- `title` (string, required): Current title
+- `whole_series` (boolean, optional): Required for recurring events: deletes every occurrence
+Example: `{"action":"calendar_delete_event","calendar":"Work","uid":"ABC-123","title":"Planning"}`
 
 ### `photos_export` — Photos (risk: medium)
 Export photos/videos as new files (never overwrites).

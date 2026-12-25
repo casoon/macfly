@@ -17,6 +17,18 @@ function isoOrNull(val) {
   }
 }
 
+// Fälligkeit in lokaler Zeit: Ganztägiges liegt auf Mitternacht und fiele in UTC auf den Vortag.
+function localIso(d) {
+  const two = (n) => String(n).padStart(2, "0");
+  const off = -d.getTimezoneOffset();
+  const abs = Math.abs(off);
+  return (
+    d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) +
+    "T" + two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds()) +
+    (off < 0 ? "-" : "+") + two(Math.floor(abs / 60)) + ":" + two(abs % 60)
+  );
+}
+
 (function () {
   const input = readInput();
   const listFilter = input.list ? String(input.list).toLowerCase() : null;
@@ -76,8 +88,8 @@ function isoOrNull(val) {
       let due = null;
       let overdue = false;
       if (dues[j]) {
-        due = isoOrNull(dues[j]);
-        if (due) overdue = new Date(dues[j]).getTime() < nowMs;
+        due = localIso(dues[j]);
+        overdue = dues[j].getTime() < nowMs;
       }
       if (overdueOnly && !overdue) continue;
 

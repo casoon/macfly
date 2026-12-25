@@ -26,6 +26,7 @@ use macfly_adapters::photos::PhotosAdapter;
 use macfly_adapters::safari::SafariAdapter;
 use macfly_adapters::shortcuts::ShortcutsAdapter;
 use macfly_adapters::touch_id::{self, TouchIdResult};
+use macfly_core::calendar::{EventAlert, NewEvent, NewReminder, is_local_iso};
 use macfly_core::config::{ApprovalMethod, Config, Preset, data_dir};
 use macfly_core::error::MacflyError;
 use macfly_core::import::{
@@ -494,21 +495,35 @@ enum CalendarAction {
         #[arg(long, default_value_t = 7)]
         days: u32,
     },
+    /// Kalender mit Schreibrecht; `*` markiert das Ziel ohne `--calendar`
+    List,
     /// Erstellt einen Plan (`calendar_create_event`): Termin ohne Teilnehmer anlegen
     Add {
         #[arg(long)]
         title: String,
-        /// Beginn, lokale Zeit `JJJJ-MM-TTTHH:MM`
-        #[arg(long)]
+        /// Beginn, lokale Zeit `JJJJ-MM-TTTHH:MM` (mit `--all-day`: `JJJJ-MM-TT`)
+        #[arg(long, visible_alias = "date")]
         start: String,
+        /// Ende; mit `--all-day` der letzte Tag (Standard: ein Tag)
+        #[arg(long, required_unless_present = "all_day")]
+        end: Option<String>,
         #[arg(long)]
-        end: String,
+        all_day: bool,
+        /// Name aus `calendar list`; ohne Angabe der erste beschreibbare Kalender
         #[arg(long)]
         calendar: Option<String>,
         #[arg(long)]
         location: Option<String>,
         #[arg(long)]
         notes: Option<String>,
+        /// Hinweis vor Beginn (`2w`, `1d`, `3h`, `30m`) oder fester Zeitpunkt `JJJJ-MM-TTTHH:MM`; mehrfach möglich
+        #[arg(long = "alert", value_parser = parse_alert)]
+        alerts: Vec<EventAlert>,
+        /// Wiederholung als iCalendar-RRULE, z. B. `FREQ=WEEKLY;COUNT=10`
+        #[arg(long)]
+        recurrence: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
     },
     /// Kommende Termine der nächsten N Tage
     Events {
@@ -528,6 +543,46 @@ enum CalendarAction {
         #[arg(long)]
         calendar: Option<String>,
     },
+}
+
+/// `2w`, `1d`, `3h`, `30m` vor Beginn oder ein fester Zeitpunkt.
+fn parse_alert(value: &str) -> Result<EventAlert, String> {
+    if is_local_iso(value) {
+        return Ok(EventAlert {
+            at: Some(value.to_string()),
+            ..Default::default()
+        });
+    }
+    let unit = match value.chars().last() {
+        Some('w') => 10_080,
+        Some('d') => 1_440,
+        Some('h') => 60,
+        Some('m') => 1,
+        _ => 0,
+    };
+    let minutes = value
+        .get(..value.len().saturating_sub(1))
+        .filter(|_| unit > 0)
+        .and_then(|n| n.parse::<u32>().ok())
+        .and_then(|n| n.checked_mul(unit))
+        .ok_or("erwartet z. B. `2w`, `1d`, `3h`, `30m` oder `2027-02-15T09:00`")?;
+    Ok(EventAlert {
+        minutes_before: Some(minutes),
+        ..Default::default()
+    })
+}
+
+/// Hinweise zu Lücken einer Terminabfrage, für die Textausgabe.
+fn print_calendar_gaps(unreadable: &[String], unexpanded: &[String]) {
+    if !unreadable.is_empty() {
+        println!("\nNicht lesbare Kalender: {}", unreadable.join(", "));
+    }
+    if !unexpanded.is_empty() {
+        println!(
+            "\nSerien ohne berechnete Vorkommen: {}",
+            unexpanded.join(", ")
+        );
+    }
 }
 
 #[derive(Subcommand)]
@@ -1965,6 +2020,8 @@ fn handle_plan(cli: &Cli, action: &PlanAction) -> Result<(), MacflyError> {
             };
             let proposal: PlanProposal = serde_json::from_str(&raw)?;
             let plan = store.create(profile_name, profile, proposal, *ttl_secs)?;
+            let plan = CalendarAdapter::new(cfg.script_timeout_secs)
+                .warn_about_duplicates(&store, plan)?;
             emit_plan(cli, &plan)?;
             Ok(())
         }
@@ -2979,31 +3036,63 @@ fn handle_calendar(cli: &Cli, action: &CalendarAction) -> Result<(), MacflyError
                     p.first.title, p.second.title, p.gap_minutes
                 );
             }
+            print_calendar_gaps(&res.unreadable_calendars, &res.unexpanded_series);
+            Ok(())
+        }
+        CalendarAction::List => {
+            let calendars = adapter.list()?;
+            if !matches!(cli.format, OutputFormat::Pretty) {
+                return emit_json(
+                    cli.format,
+                    &serde_json::json!({ "schema_version": "1.0", "calendars": calendars }),
+                );
+            }
+            for c in &calendars {
+                println!(
+                    "{} {}{}",
+                    if c.default { "*" } else { " " },
+                    c.name,
+                    if c.writable {
+                        ""
+                    } else {
+                        "  (schreibgeschützt)"
+                    }
+                );
+            }
             Ok(())
         }
         CalendarAction::Add {
             title,
             start,
             end,
+            all_day,
             calendar,
             location,
             notes,
+            alerts,
+            recurrence,
+            url,
         } => {
             let (profile_name, profile) = cfg.profile(cli.profile.as_deref())?;
             let store = PlanStore::default_store();
             let proposal = PlanProposal {
                 schema_version: "1.0".to_string(),
                 summary: Some(format!("Termin '{title}' anlegen")),
-                operations: vec![PlanOperation::CalendarCreateEvent {
+                operations: vec![PlanOperation::CalendarCreateEvent(NewEvent {
                     calendar: calendar.clone(),
                     title: title.clone(),
                     start: start.clone(),
                     end: end.clone(),
                     location: location.clone(),
                     notes: notes.clone(),
-                }],
+                    all_day: *all_day,
+                    alerts: alerts.clone(),
+                    recurrence: recurrence.clone(),
+                    url: url.clone(),
+                })],
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
+            let plan = adapter.warn_about_duplicates(&store, plan)?;
             emit_plan(cli, &plan)?;
             Ok(())
         }
@@ -3027,6 +3116,7 @@ fn handle_calendar(cli: &Cli, action: &CalendarAction) -> Result<(), MacflyError
                             .unwrap_or("?");
                         println!("  • {start}  [{}]  {}", ev.calendar, ev.title);
                     }
+                    print_calendar_gaps(&res.unreadable_calendars, &res.unexpanded_series);
                 }
                 _ => emit_json(cli.format, &res)?,
             }
@@ -3197,11 +3287,12 @@ fn handle_reminders(cli: &Cli, action: &RemindersAction) -> Result<(), MacflyErr
                 let raw = fs::read_to_string(path)?;
                 let items = parse_reminders_from_str(path, &raw)?;
                 for item in items {
-                    operations.push(PlanOperation::RemindersCreate {
+                    operations.push(PlanOperation::RemindersCreate(NewReminder {
                         list: item.list_override.or_else(|| list.clone()),
                         title: item.title,
                         notes: item.notes,
-                    });
+                        ..Default::default()
+                    }));
                 }
             }
             if operations.is_empty() {
@@ -4433,5 +4524,23 @@ mod run_summary_tests {
         assert!(body.contains("12 Mail(s) verschoben: Newsletter 8, Archiv 4"));
         assert!(body.contains("3 geschützt"));
         assert!(s.text().contains("mail rules undo --plan plan-1-abc"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alert_argument_reads_offsets_and_fixed_times() {
+        assert_eq!(parse_alert("2w").unwrap().minutes_before, Some(20_160));
+        assert_eq!(parse_alert("30m").unwrap().minutes_before, Some(30));
+        assert_eq!(
+            parse_alert("2027-02-15T09:00").unwrap().at.as_deref(),
+            Some("2027-02-15T09:00")
+        );
+        for bad in ["", "w", "2", "-1d", "2027-02-15", "99999999999w", "1ü"] {
+            assert!(parse_alert(bad).is_err(), "{bad}");
+        }
     }
 }

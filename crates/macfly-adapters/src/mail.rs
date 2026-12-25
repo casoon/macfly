@@ -222,11 +222,20 @@ pub(crate) fn age_days(iso: &str, today_days: i64) -> Option<u64> {
     u64::try_from(today_days - days_from_civil(y, m, d)).ok()
 }
 
-/// Sekunden seit 1970 für `YYYY-MM-DDTHH:MM:SS…Z` (UTC).
+/// Sekunden seit 1970 für `YYYY-MM-DDTHH:MM:SS…` mit `Z` (UTC) oder Abstand wie `+01:00`.
 pub(crate) fn iso_epoch(iso: &str) -> Option<i64> {
     let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
     let days = days_from_civil(n(0..4)?, n(5..7)?, n(8..10)?);
-    Some(days * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19).unwrap_or(0))
+    let local = days * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19).unwrap_or(0);
+    let offset = match iso.len().checked_sub(6).and_then(|i| iso.get(i..i + 1)) {
+        Some(sign @ ("+" | "-")) if iso.len() > 19 => {
+            let at = iso.len() - 5;
+            let secs = n(at..at + 2)? * 3600 + n(at + 3..at + 5)? * 60;
+            if sign == "+" { secs } else { -secs }
+        }
+        _ => 0,
+    };
+    Some(local - offset)
 }
 
 pub(crate) fn today_days() -> i64 {
@@ -807,6 +816,8 @@ mod tests {
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2000, 3, 1), 11_017);
         assert_eq!(iso_epoch("1970-01-02T00:01:01.000Z"), Some(86_400 + 61));
+        assert_eq!(iso_epoch("1970-01-02T01:01:01+01:00"), Some(86_400 + 61));
+        assert_eq!(iso_epoch("1970-01-01T22:31:01-01:30"), Some(86_400 + 61));
         assert_eq!(
             age_days("2026-11-20T10:00:00Z", days_from_civil(2026, 11, 27)),
             Some(7)
