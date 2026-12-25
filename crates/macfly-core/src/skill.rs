@@ -59,6 +59,8 @@ macfly --profile {profile} mail export --output ./mail-export --query "<query>"
 macfly --profile {profile} --format agent contacts search "<query>"
 macfly --profile {profile} --format agent contacts audit
 macfly --profile {profile} --format agent calendar events --days 7
+macfly --profile {profile} --format agent calendar list
+macfly --profile {profile} --format agent calendar conflicts --days 14
 macfly --profile {profile} --format agent reminders list --overdue
 macfly --profile {profile} --format agent safari tabs
 macfly --profile {profile} --format agent photos albums

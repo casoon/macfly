@@ -183,11 +183,13 @@ pub fn apply_approved_plan_with_progress(
             PlanOperation::ShortcutsRun { name, input } => {
                 shortcuts.run(profile_name, profile, name, input.as_deref())
             }
-            PlanOperation::RemindersCreate { .. }
+            PlanOperation::RemindersCreate(_)
             | PlanOperation::RemindersComplete { .. }
             | PlanOperation::RemindersReschedule { .. }
             | PlanOperation::RemindersMove { .. } => reminders.execute_operation(op),
-            PlanOperation::CalendarCreateEvent { .. } => calendar.execute_operation(op),
+            PlanOperation::CalendarCreateEvent(_)
+            | PlanOperation::CalendarUpdateEvent(_)
+            | PlanOperation::CalendarDeleteEvent(_) => calendar.execute_operation(op),
             PlanOperation::MusicPlaylistAdd { .. } => music.execute_operation(op),
             PlanOperation::PhotosExport { .. } | PlanOperation::PhotosImport { .. } => {
                 photos.execute_operation(profile, op)

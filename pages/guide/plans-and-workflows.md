@@ -42,8 +42,8 @@ Each profile has a `preset` that decides which plans run without asking you.
 | Preset | Runs automatically | Needs your approval |
 |---|---|---|
 | `strict` | nothing | every change |
-| `balanced` (default) | `notes_create`, `notes_create_folder`, `mail_create_draft`, `mail_create_mailbox`, `mail_mark_read`, `mail_flag`, `reminders_create`, `reminders_complete`, `reminders_reschedule`, `calendar_create_event`, `music_playlist_add` — up to 5 operations per plan | `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `mail_move_batch`, `mail_save_attachments`, `reminders_move`, `photos_export`, `photos_import`, `files_trash`, `shortcuts_run`, and any plan with more than 5 operations |
-| `open` | additionally `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `mail_move_batch`, `mail_save_attachments`, `reminders_move`, `photos_export` — in any number | `photos_import`, `files_trash`, `shortcuts_run` |
+| `balanced` (default) | `notes_create`, `notes_create_folder`, `mail_create_draft`, `mail_create_mailbox`, `mail_mark_read`, `mail_flag`, `reminders_create`, `reminders_complete`, `reminders_reschedule`, `calendar_create_event`, `music_playlist_add` — up to 5 operations per plan | `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `mail_move_batch`, `mail_save_attachments`, `reminders_move`, `calendar_update_event`, `photos_export`, `photos_import`, `files_trash`, `calendar_delete_event`, `shortcuts_run`, and any plan with more than 5 operations |
+| `open` | additionally `notes_append`, `notes_move`, `notes_move_folder_contents`, `notes_delete_empty_folder`, `mail_move`, `mail_move_batch`, `mail_save_attachments`, `reminders_move`, `calendar_update_event`, `photos_export` — in any number | `photos_import`, `files_trash`, `calendar_delete_event`, `shortcuts_run` |
 
 In every preset, scope rules (`deny_folders`, `deny_mailboxes`, allowlists) and
 DLP redaction apply, mails are only ever saved as drafts, and every applied plan
@@ -363,7 +363,14 @@ and reported; `--scan-limit` (default 1000) bounds the search.
       "calendar": "Work",
       "title": "Focus: proposal",
       "start": "2026-12-03T14:00",
-      "end": "2026-12-03T16:00"
+      "end": "2026-12-03T16:00",
+      "alerts": [{ "minutes_before": 1440 }, { "minutes_before": 15 }]
+    },
+    {
+      "action": "reminders_create",
+      "list": "Work",
+      "title": "Send invoice",
+      "due": "2026-12-24T09:00"
     }
   ]
 }
@@ -372,6 +379,58 @@ and reported; `--scan-limit` (default 1000) bounds the search.
 > Reminders are referenced by ID and title; an item whose title changed since the audit
 > is skipped and reported. A reminder gets a new ID when it moves to another list. Reminders are never deleted. `calendar_create_event` has no
 > attendees, so no invitations are sent. Times are local, `YYYY-MM-DDTHH:MM`.
+
+**Reminders.** `due` sets the due date and the notification in one (`YYYY-MM-DD` makes it
+all-day); scripts cannot set a separate notification time. `priority` (`low`, `medium`, `high`) and `flagged` are optional. An unknown
+list is an error, nothing is created in the default list instead.
+
+**New events.** `macfly calendar list` shows the calendars you can write to; without
+`calendar` the first writable one is used. Beyond the example above:
+
+- `all_day: true` with plain dates; `end` is the last day.
+- `alerts` before the start (`minutes_before`) or at a fixed time (`at`), as often
+  as you like. For all-day events minutes count from 00:00, so `900` means 9:00
+  on the day before.
+- `recurrence` as an iCalendar RRULE; the preview shows it in plain words. `url` is
+  optional.
+- Alerts come on top of the calendar's default alert.
+- A sound for an alert and the event status are not available: Calendar does not accept them
+  from scripts.
+- If the calendar already has an event with the same title and start, the plan carries a
+  warning.
+
+```bash
+macfly calendar add --title "Deadline" --date 2027-03-01 --all-day \
+  --alert 2w --alert 1d
+```
+
+**Changing and deleting events.** `calendar_update_event` and `calendar_delete_event` take
+`calendar`, `uid` and `title` from `macfly --format json calendar events`; the title is a
+safety check. New alerts are added; existing ones stay, because Calendar does not let scripts
+remove them. Events with attendees are refused, because a change would notify them. A
+recurring event changes only as a whole (`whole_series: true`), and a series with
+individually edited occurrences has to be changed in Calendar. Deleting is final and
+always needs your approval.
+
+```json
+{
+  "summary": "Remind me an hour earlier",
+  "operations": [
+    {
+      "action": "calendar_update_event",
+      "calendar": "Work",
+      "uid": "ABC-123",
+      "title": "Focus: proposal",
+      "alerts": [{ "minutes_before": 60 }]
+    }
+  ]
+}
+```
+
+**Recurring events in lists.** `calendar events` and `calendar conflicts` include the
+occurrences of a series. If a single occurrence was moved to another day, its original day
+still appears, because Calendar does not expose the link. Series with a rule MacFly cannot
+evaluate are named in `unexpanded_series`.
 
 ### Apple Photos import
 

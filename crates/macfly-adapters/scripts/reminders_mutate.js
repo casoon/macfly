@@ -6,26 +6,25 @@ function readInput() {
   return raw && raw.trim().length > 0 ? JSON.parse(raw) : {};
 }
 
+// "JJJJ-MM-TT" (Mitternacht) oder "JJJJ-MM-TTTHH:MM[:SS]", immer lokale Zeit.
+function parseLocal(iso) {
+  const p = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (!p) throw new Error("Ungültiges Datum: " + iso);
+  return new Date(+p[1], +p[2] - 1, +p[3], +(p[4] || 0), +(p[5] || 0), +(p[6] || 0));
+}
+
 (function () {
   const input = readInput();
   const action = String(input.action || "");
   const Reminders = Application("Reminders");
 
   if (action === "reminders_create") {
-    const listName = input.list ? String(input.list) : null;
-    let targetList = Reminders.defaultList();
-    if (listName) {
-      const lists = Reminders.lists();
-      const needle = listName.toLowerCase();
-      for (let i = 0; i < lists.length; i++) {
-        if (String(lists[i].name()).toLowerCase() === needle) {
-          targetList = lists[i];
-          break;
-        }
-      }
-    }
+    const targetList = input.list ? findList(input.list) : Reminders.defaultList();
     const props = { name: String(input.title || "Aufgabe") };
     if (input.notes) props.body = String(input.notes);
+    if (input.due) props[input.due.length > 10 ? "dueDate" : "alldayDueDate"] = parseLocal(input.due);
+    if (input.priority) props.priority = input.priority;
+    if (input.flagged) props.flagged = true;
     const rem = Reminders.Reminder(props);
     targetList.reminders.push(rem);
     return JSON.stringify({
@@ -82,9 +81,7 @@ function readInput() {
   }
 
   if (action === "reminders_reschedule") {
-    const p = String(input.due).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
-    if (!p) throw new Error("Ungültiges Datum: " + input.due);
-    const due = new Date(+p[1], +p[2] - 1, +p[3], +p[4], +p[5], 0);
+    const due = parseLocal(input.due);
     const r = each(input.reminders, (rem) => {
       rem.dueDate = due;
     });

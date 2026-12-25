@@ -34,7 +34,7 @@ MacFly is a **Controlled AI Access Layer** for macOS in pure Rust — giving AI 
 - **Read-side Data Firewall (DLP)** — profile-based allowlists/denylists (`deny_folders`, `deny_mailboxes`) plus automatic linear-time regex redaction of private keys, API keys, IBANs, Luhn-valid card numbers, 6-digit OTP codes, and passwords after keywords like `Passwort:` before output reaches any LLM
 - **Security presets** — pick `strict`, `balanced` (default) or `open` once instead of writing rules: `balanced` lets low-risk creates (notes, folders, mail drafts, reminders) run automatically and asks you for moves, appends, deletes and Shortcuts; `macfly policy` explains the active rules in plain language
 - **Transactional change plans & `runemark` terminal UI** — every write goes through `plan create → inspect → approve → apply` with canonical SHA-256 plan hashing, tamper detection, expiry TTL, interactive approval for everything the preset doesn't cover, a local JSONL audit journal, and semantic terminal reports powered by [`runemark`](https://casoon.github.io/runemark/)
-- **Built-in `stdio` MCP server** — exposes 26 read, context-pack & plan tools (`plan_create`, `plan_inspect`, `plan_apply` for already-approved plans); `plan_approve` is intentionally excluded from MCP so agents can propose changes but never approve them
+- **Built-in `stdio` MCP server** — exposes 27 read, context-pack & plan tools (`plan_create`, `plan_inspect`, `plan_apply` for already-approved plans); `plan_approve` is intentionally excluded from MCP so agents can propose changes but never approve them
 
 ## Why Rust + AppleScript/JXA
 
@@ -111,6 +111,7 @@ macfly contacts audit
 macfly contacts export --output ./contacts-backup
 
 # Apple Calendar & Reminders (events, tasks, export & multi-format import)
+macfly calendar list
 macfly calendar events --days 7
 macfly calendar export --output ./upcoming-events.md --days 14
 macfly reminders list --overdue
@@ -137,6 +138,7 @@ macfly mail save-attachments --account iCloud --to ~/Documents/Invoices <local-i
 macfly reminders audit
 macfly calendar conflicts --days 14
 macfly calendar add --title "Focus" --start 2026-12-03T14:00 --end 2026-12-03T16:00
+macfly calendar add --title "Deadline" --date 2027-03-01 --all-day --alert 2w --alert 1d
 macfly photos import --from ~/Pictures/LR-Export --album "Archive" --recursive
 
 # Broker: agents run commands without macOS rights of their own

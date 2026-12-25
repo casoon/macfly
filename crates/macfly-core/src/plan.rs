@@ -5,9 +5,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::calendar::{EventChange, EventRemoval, NewEvent, NewReminder, is_local_iso};
 use crate::config::{Preset, ProfileConfig, data_dir};
 use crate::error::MacflyError;
 use crate::model::compute_sha256_hex;
+use crate::plan_text::Lang;
 
 /// Eingabeformat, mit dem ein Mensch oder KI-Agent einen Änderungsplan vorschlägt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,7 +102,10 @@ pub enum PlanOperation {
         flagged: bool,
     },
     /// Legt ein neues Postfach (Ordner) im Konto an; ein vorhandenes bleibt unberührt.
-    MailCreateMailbox { account: String, name: String },
+    MailCreateMailbox {
+        account: String,
+        name: String,
+    },
     /// Verschiebt mehrere Mails eines Postfachs in ein anderes (eine Operation statt vieler).
     MailMoveBatch {
         account: String,
@@ -140,18 +145,11 @@ pub enum PlanOperation {
         to_list: String,
     },
     /// Legt einen Kalendereintrag an. Keine Teilnehmer, es werden keine Einladungen verschickt.
-    CalendarCreateEvent {
-        #[serde(default)]
-        calendar: Option<String>,
-        title: String,
-        /// ISO-Zeitpunkt in lokaler Zeit, z. B. `2026-12-03T14:00`.
-        start: String,
-        end: String,
-        #[serde(default)]
-        location: Option<String>,
-        #[serde(default)]
-        notes: Option<String>,
-    },
+    CalendarCreateEvent(NewEvent),
+    /// Ändert Zeit, Text oder Hinweise eines Termins ohne Teilnehmer.
+    CalendarUpdateEvent(EventChange),
+    /// Löscht einen Termin ohne Teilnehmer; Kalender hat keinen Papierkorb.
+    CalendarDeleteEvent(EventRemoval),
     /// Importiert Bilddateien eines Ordners in Apple Fotos (optional in ein Album).
     PhotosImport {
         source_dir: String,
@@ -160,13 +158,7 @@ pub enum PlanOperation {
         #[serde(default)]
         recursive: bool,
     },
-    RemindersCreate {
-        #[serde(default)]
-        list: Option<String>,
-        title: String,
-        #[serde(default)]
-        notes: Option<String>,
-    },
+    RemindersCreate(NewReminder),
     /// Legt eine Playlist in Apple Music an (falls nötig) und fügt Titel aus der Mediathek hinzu.
     MusicPlaylistAdd {
         playlist: String,
@@ -229,18 +221,6 @@ fn require_subject(subject: &str) -> Result<(), MacflyError> {
 
 fn default_true() -> bool {
     true
-}
-
-/// Prüft grob `YYYY-MM-DDTHH:MM[:SS]` (lokale Zeit, ohne Zeitzone).
-fn is_local_iso(s: &str) -> bool {
-    let b = s.as_bytes();
-    (b.len() == 16 || b.len() == 19)
-        && b.iter().enumerate().all(|(i, c)| match i {
-            4 | 7 => *c == b'-',
-            10 => *c == b'T',
-            13 | 16 => *c == b':',
-            _ => c.is_ascii_digit(),
-        })
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,6 +343,9 @@ pub struct StoredPlan {
     pub applied_at_unix: Option<u64>,
     pub operations: Vec<PlanOperation>,
     pub preview_lines: Vec<String>,
+    /// Auffälligkeiten beim Erstellen, z. B. ein gleicher Termin im Kalender.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     #[serde(default)]
     pub completed_ops: Vec<OperationRecord>,
 }
@@ -391,6 +374,7 @@ pub const ACTION_RISKS: &[(&str, RiskLevel)] = &[
     ("reminders_reschedule", RiskLevel::Low),
     ("calendar_create_event", RiskLevel::Low),
     ("reminders_move", RiskLevel::Medium),
+    ("calendar_update_event", RiskLevel::Medium),
     ("mail_move_batch", RiskLevel::Medium),
     ("mail_save_attachments", RiskLevel::Medium),
     ("photos_export", RiskLevel::Medium),
@@ -400,6 +384,7 @@ pub const ACTION_RISKS: &[(&str, RiskLevel)] = &[
     ("notes_delete_empty_folder", RiskLevel::Medium),
     ("mail_move", RiskLevel::Medium),
     ("files_trash", RiskLevel::High),
+    ("calendar_delete_event", RiskLevel::High),
     ("photos_import", RiskLevel::High),
     ("shortcuts_run", RiskLevel::High),
 ];
@@ -442,13 +427,13 @@ impl PlanOperation {
             | Self::NotesCreateFolder { .. }
             | Self::MailCreateDraft { .. }
             | Self::MailMarkRead { .. }
-            | Self::RemindersCreate { .. }
+            | Self::RemindersCreate(_)
             | Self::MusicPlaylistAdd { .. }
             | Self::MailFlag { .. }
             | Self::MailCreateMailbox { .. }
             | Self::RemindersComplete { .. }
             | Self::RemindersReschedule { .. }
-            | Self::CalendarCreateEvent { .. } => RiskLevel::Low,
+            | Self::CalendarCreateEvent(_) => RiskLevel::Low,
             Self::NotesAppend { .. }
             | Self::NotesMove { .. }
             | Self::NotesMoveFolderContents { .. }
@@ -456,6 +441,8 @@ impl PlanOperation {
             | Self::MailMove { .. }
             | Self::MailMoveBatch { .. }
             | Self::RemindersMove { .. }
+            // Überschreibt den bisherigen Stand des Termins.
+            | Self::CalendarUpdateEvent(_)
             // Schreibt Anhänge als neue Dateien.
             | Self::MailSaveAttachments { .. }
             // Schreibt private Fotos als Dateien auf die Platte, auch wenn nichts überschrieben wird.
@@ -464,6 +451,8 @@ impl PlanOperation {
             Self::ShortcutsRun { .. } => RiskLevel::High,
             // Entfernt Nutzerdateien vom Ort, auch wenn der Papierkorb sie zurückgibt.
             Self::FilesTrash { .. } => RiskLevel::High,
+            // Kalender hat keinen Papierkorb.
+            Self::CalendarDeleteEvent(_) => RiskLevel::High,
             // Legt Bilder dauerhaft in der Mediathek an; rückgängig nur über „Zuletzt gelöscht“.
             Self::PhotosImport { .. } => RiskLevel::High,
         }
@@ -471,10 +460,11 @@ impl PlanOperation {
 
     pub fn reversibility(&self) -> Reversibility {
         match self {
-            Self::ShortcutsRun { .. } => Reversibility::Irreversible,
-            Self::NotesAppend { .. } | Self::FilesTrash { .. } | Self::PhotosImport { .. } => {
-                Reversibility::BestEffort
-            }
+            Self::ShortcutsRun { .. } | Self::CalendarDeleteEvent(_) => Reversibility::Irreversible,
+            Self::NotesAppend { .. }
+            | Self::FilesTrash { .. }
+            | Self::PhotosImport { .. }
+            | Self::CalendarUpdateEvent(_) => Reversibility::BestEffort,
             _ => Reversibility::Reversible,
         }
     }
@@ -559,12 +549,12 @@ impl PlanOperation {
                         .to_string(),
                 );
             }
-            Self::RemindersCreate { list, title, notes } => {
-                if let Some(l) = list {
+            Self::RemindersCreate(r) => {
+                if let Some(l) = &r.list {
                     lines.push(format!("    List:  {l}"));
                 }
-                lines.push(format!("    Title: {title}"));
-                if let Some(n) = notes {
+                lines.push(format!("    Title: {}", r.title));
+                if let Some(n) = &r.notes {
                     for nline in n.lines() {
                         lines.push(format!("    + {nline}"));
                     }
@@ -618,25 +608,14 @@ impl PlanOperation {
                         .map(|r| format!("    → {}", r.title)),
                 );
             }
-            Self::CalendarCreateEvent {
-                calendar,
-                title,
-                start,
-                end,
-                location,
-                notes,
-            } => {
-                lines.push(format!("    Titel:       {title}"));
-                lines.push(format!("    Zeit:        {start} – {end}"));
-                if let Some(c) = calendar {
-                    lines.push(format!("    Kalender:    {c}"));
-                }
-                if let Some(l) = location {
-                    lines.push(format!("    Ort:         {l}"));
-                }
-                if let Some(n) = notes {
-                    lines.push(format!("    Notiz:       {n}"));
-                }
+            Self::CalendarCreateEvent(e) => {
+                lines.extend(e.lines(Lang::De).iter().map(|l| format!("    {l}")));
+            }
+            Self::CalendarUpdateEvent(e) => {
+                lines.extend(e.lines(Lang::De).iter().map(|l| format!("    {l}")));
+            }
+            Self::CalendarDeleteEvent(e) => {
+                lines.extend(e.lines(Lang::De).iter().map(|l| format!("    {l}")));
             }
             Self::PhotosImport {
                 source_dir,
@@ -784,10 +763,15 @@ impl PlanOperation {
                 Some(_) => format!("[shortcuts.run] Kurzbefehl '{name}' (mit Eingabe) ausführen"),
                 None => format!("[shortcuts.run] Kurzbefehl '{name}' ausführen"),
             },
-            Self::RemindersCreate { list, title, .. } => match list {
-                Some(l) => format!("[reminders.create] Neue Erinnerung '{title}' in Liste '{l}'"),
-                None => format!("[reminders.create] Neue Erinnerung '{title}'"),
-            },
+            Self::RemindersCreate(r) => format!(
+                "[reminders.create] Neue Erinnerung '{}'{}{}",
+                r.title,
+                r.list
+                    .as_ref()
+                    .map(|l| format!(" in Liste '{l}'"))
+                    .unwrap_or_default(),
+                r.extras(Lang::De)
+            ),
             Self::MusicPlaylistAdd {
                 playlist,
                 track_ids,
@@ -852,9 +836,23 @@ impl PlanOperation {
                 "[reminders.move] {} Erinnerung(en) → Liste '{to_list}'",
                 reminders.len()
             ),
-            Self::CalendarCreateEvent {
-                title, start, end, ..
-            } => format!("[calendar.create_event] '{title}' {start} – {end}"),
+            Self::CalendarCreateEvent(e) => format!(
+                "[calendar.create_event] '{}' {}{}",
+                e.title,
+                e.time_text(),
+                e.extras(Lang::De)
+            ),
+            Self::CalendarUpdateEvent(e) => format!(
+                "[calendar.update_event] '{}': {}",
+                e.title,
+                e.lines(Lang::De).join(" · ")
+            ),
+            Self::CalendarDeleteEvent(e) => format!(
+                "[calendar.delete_event] '{}' endgültig löschen (Kalender '{}'{})",
+                e.title,
+                e.calendar,
+                if e.whole_series { ", ganze Serie" } else { "" }
+            ),
             Self::PhotosImport {
                 source_dir, album, ..
             } => format!(
@@ -1021,13 +1019,7 @@ impl PlanOperation {
                     )));
                 }
             }
-            Self::RemindersCreate { title, .. } => {
-                if title.trim().is_empty() {
-                    return Err(MacflyError::PlanError(
-                        "reminders.create benötigt einen nicht-leeren Titel".to_string(),
-                    ));
-                }
-            }
+            Self::RemindersCreate(r) => r.validate()?,
             Self::MusicPlaylistAdd {
                 playlist,
                 track_ids,
@@ -1132,21 +1124,9 @@ impl PlanOperation {
                     ));
                 }
             }
-            Self::CalendarCreateEvent {
-                title, start, end, ..
-            } => {
-                if title.trim().is_empty() {
-                    return Err(MacflyError::PlanError(
-                        "calendar.create_event benötigt einen Titel".to_string(),
-                    ));
-                }
-                if !is_local_iso(start) || !is_local_iso(end) || end <= start {
-                    return Err(MacflyError::PlanError(
-                        "calendar.create_event: `start`/`end` als `YYYY-MM-DDTHH:MM`, Ende nach Start"
-                            .to_string(),
-                    ));
-                }
-            }
+            Self::CalendarCreateEvent(e) => e.validate()?,
+            Self::CalendarUpdateEvent(e) => e.validate()?,
+            Self::CalendarDeleteEvent(e) => e.validate()?,
             Self::PhotosImport { source_dir, .. } => {
                 profile.export.check_destination(source_dir)?;
             }
@@ -1288,6 +1268,7 @@ impl PlanStore {
             applied_at_unix: None,
             operations: proposal.operations,
             preview_lines,
+            warnings: Vec::new(),
             completed_ops: Vec::new(),
         };
 
@@ -1771,25 +1752,21 @@ mod tests {
             .is_err()
         );
         assert!(
-            check(PlanOperation::CalendarCreateEvent {
-                calendar: None,
+            check(PlanOperation::CalendarCreateEvent(NewEvent {
                 title: "x".to_string(),
                 start: "2026-12-03T15:00".to_string(),
-                end: "2026-12-03T14:00".to_string(),
-                location: None,
-                notes: None,
-            })
+                end: Some("2026-12-03T14:00".to_string()),
+                ..Default::default()
+            }))
             .is_err()
         );
         assert!(
-            check(PlanOperation::CalendarCreateEvent {
-                calendar: None,
+            check(PlanOperation::CalendarCreateEvent(NewEvent {
                 title: "x".to_string(),
                 start: "2026-12-03T14:00".to_string(),
-                end: "2026-12-03T15:00".to_string(),
-                location: None,
-                notes: None,
-            })
+                end: Some("2026-12-03T15:00".to_string()),
+                ..Default::default()
+            }))
             .is_ok()
         );
         assert!(
@@ -1950,14 +1927,10 @@ mod tests {
                 }],
                 to_list: "L".to_string(),
             },
-            PlanOperation::CalendarCreateEvent {
-                calendar: None,
-                title: "t".to_string(),
-                start: "2026-12-03T14:00".to_string(),
-                end: "2026-12-03T15:00".to_string(),
-                location: None,
-                notes: None,
-            },
+            PlanOperation::CalendarCreateEvent(NewEvent::default()),
+            PlanOperation::CalendarUpdateEvent(EventChange::default()),
+            PlanOperation::CalendarDeleteEvent(EventRemoval::default()),
+            PlanOperation::RemindersCreate(NewReminder::default()),
             PlanOperation::PhotosImport {
                 source_dir: "~/Pictures/in".to_string(),
                 album: None,
@@ -1975,6 +1948,30 @@ mod tests {
                 .expect("action in catalog");
             assert_eq!(*risk, op.risk_level());
         }
+    }
+
+    #[test]
+    fn unset_new_fields_keep_the_hash_of_older_plans() {
+        for raw in [
+            r#"{"action":"calendar_create_event","calendar":null,"title":"x","start":"2026-12-03T14:00","end":"2026-12-03T15:00","location":null,"notes":null}"#,
+            r#"{"action":"reminders_create","list":null,"title":"x","notes":null}"#,
+        ] {
+            let op: PlanOperation = serde_json::from_str(raw).unwrap();
+            assert_eq!(serde_json::to_string(&op).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn deleting_an_event_always_needs_approval() {
+        let op = PlanOperation::CalendarDeleteEvent(EventRemoval::default());
+        for preset in [Preset::Strict, Preset::Balanced, Preset::Open] {
+            assert!(!preset_auto_approves(
+                preset,
+                op.risk_level(),
+                std::slice::from_ref(&op)
+            ));
+        }
+        assert_eq!(op.reversibility(), Reversibility::Irreversible);
     }
 
     #[test]
