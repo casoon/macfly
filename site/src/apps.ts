@@ -99,9 +99,9 @@ macfly index search "invoice" --source mail`,
   {
     slug: 'calendar',
     name: 'Calendar',
-    summary: 'See what is coming, find clashes and tight days, and add events without invitations.',
+    summary: 'See what is coming, find clashes and tight days, and add or change events without invitations.',
     reads: [
-      'Upcoming events for the next days, across calendars',
+      'Upcoming events for the next days, across calendars, including recurring ones',
       'Overlaps and back-to-back events with less than 15 minutes between them',
       'Context packs such as `meeting-prep` and `weekly-review` combine events with notes, mail and reminders',
     ],
@@ -109,16 +109,27 @@ macfly index search "invoice" --source mail`,
       {
         action: 'calendar_create_event',
         risk: 'Low',
-        text: 'Create an event with title, time, place and notes. No attendees, so no invitations go out.',
+        text: 'Create an event with alerts, all-day dates or recurrence. No attendees, so no invitations go out.',
+      },
+      {
+        action: 'calendar_update_event',
+        risk: 'Medium',
+        text: 'Change time, text or alerts of an event without attendees',
+      },
+      {
+        action: 'calendar_delete_event',
+        risk: 'High',
+        text: 'Delete an event without attendees; always needs your approval',
       },
     ],
     commands: `macfly calendar events --days 7
 macfly calendar conflicts --days 14
 macfly calendar add --title "Focus: proposal" --start 2026-12-03T14:00 --end 2026-12-03T16:00
+macfly calendar add --title "Deadline" --date 2027-03-01 --all-day --alert 2w --alert 1d
 macfly context meeting-prep --query "Kickoff"
 macfly context weekly-review`,
     limits: [
-      'Existing events cannot be changed or moved.',
+      'Recurring events change only as a whole series, never a single occurrence.',
       'Events with other people are out of scope on purpose, because they would send messages.',
       'Times are local, written as `YYYY-MM-DDTHH:MM`.',
     ],
@@ -133,7 +144,7 @@ macfly context weekly-review`,
       'An audit: overdue, without a due date, duplicate titles, very old open items, empty lists',
     ],
     plans: [
-      { action: 'reminders_create', risk: 'Low', text: 'Create a reminder in a list' },
+      { action: 'reminders_create', risk: 'Low', text: 'Create a reminder with due date, priority or flag' },
       { action: 'reminders_complete', risk: 'Low', text: 'Complete reminders, or reopen them' },
       { action: 'reminders_reschedule', risk: 'Low', text: 'Set a new due date' },
       { action: 'reminders_move', risk: 'Medium', text: 'Move reminders to another list' },

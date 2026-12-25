@@ -8,12 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - **Mail:** `mail rules` finds target folders whose name has umlauts. Mail stores `Verträge` decomposed (a + U+0308), a rule usually has the composed `ä`; names are now compared in the same Unicode form and the move uses the name Mail knows. Before, such rules reported "target folder missing" and skipped.
+- **Calendar:** `calendar conflicts` finds overlaps again; `calendar events` returns end, all-day flag and location, which were always empty.
+- **Calendar:** `calendar events` includes the occurrences of recurring events, not only the first one.
+- **Reminders:** `reminders_create` stops with an error if the list does not exist, instead of using the default list.
 
 ### Changed
 
 - **Releases:** releases are built by dist; the archives keep their names, but `macfly` now sits in a folder `macfly-<target>/` together with README, licences and changelog, and the combined checksum file is `sha256.sum` instead of `SHA256SUMS`. `install.sh` hands over to the release installer and still honours `MACFLY_VERSION` and `INSTALL_DIR`.
-- **Pages:** the project site uses the current shared theme (0.27.0).
+- **Calendar, Reminders:** times in the output (`start_at`, `end_at`, `due_at`) are local with UTC offset, e.g. `2026-12-03T14:00:00+01:00`, instead of UTC.
+- **Pages:** the project site uses the current shared theme (0.30.4).
 - **Pages:** the footer links the matching CASOON service page.
+- **CLI:** the release binary is about 14 % smaller (thin LTO, one codegen unit).
 - **CLI:** runemark 1.0 (was 0.12).
 - **CLI:** `mail rules check/plan/run` and `plan apply` show steps (read mailboxes and check rules, move mails) with a spinner and the result per step instead of a progress bar; pauses of a busy Mac appear as notices, in a pipe or log each step is two lines plus block lines.
 
@@ -21,6 +26,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Install:** every release ships a shell installer (`macfly-installer.sh`) that verifies the SHA-256 checksum and installs into `~/.local/bin`. Details: [Getting Started](https://casoon.github.io/macfly/docs/guide/getting-started/).
 - **Releases:** a CycloneDX SBOM (`macfly.cdx.xml`), binaries built with `cargo auditable`, and signed build provenance for every release file including the installer.
+- **Calendar:** `calendar_create_event` and `calendar add` support alerts, all-day events, recurrence and URL; the plan warns if the same event already exists. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#reminders-and-calendar).
+- **Calendar:** `calendar_update_event` and `calendar_delete_event` change or remove events without attendees; deleting always needs approval.
+- **Calendar:** `calendar list` (MCP: `calendar_list`) shows the calendars, which ones are writable, and the default target.
+- **Reminders:** `reminders_create` sets a due date with notification, priority and flag.
 - **Plugin:** a Claude Code plugin brings the MCP server, the MacFly skill and the commands `/macfly:mail-triage`, `/macfly:daily-brief` and `/macfly:notes-cleanup`. Install with `/plugin marketplace add casoon/macfly`. A test keeps the bundled skill and version in step with the binary. Details: [MCP & agents](https://casoon.github.io/macfly/docs/guide/mcp-and-agents/).
 
 ## [0.14.0] - 2026-12-05

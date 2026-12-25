@@ -29,6 +29,11 @@ sha2 = "0.10"
 unicode-normalization = "0.1"
 thiserror = "2"
 
+# Smaller binary for a longer release build; runtime is dominated by the macOS apps.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 # The profile dist builds release binaries with.
 [profile.dist]
 inherits = "release"

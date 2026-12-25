@@ -35,7 +35,7 @@ const capabilities: { app: string; note: string; cells: Record<(typeof capabilit
   { app: 'Notes', note: 'Folders, audit, Fidelity Guard', cells: { read: 'search · audit', export: true, import: '.md .html .json .csv', change: 'create · append · move · folders', auto: 'new notes & folders' } },
   { app: 'Mail', note: 'Every account in Apple Mail', cells: { read: 'audit · attachments · DLP-redacted', export: true, import: false, change: 'drafts · flag · move · sorting rules · save attachments', auto: 'drafts · flags · mark read' } },
   { app: 'Contacts', note: 'Batched search', cells: { read: 'search · audit', export: true, import: false, change: false, auto: false } },
-  { app: 'Calendar', note: 'Upcoming events', cells: { read: 'next N days · conflicts', export: true, import: false, change: 'create events (no invitations)', auto: 'new events' } },
+  { app: 'Calendar', note: 'Upcoming events', cells: { read: 'next N days · conflicts', export: true, import: false, change: 'create · update · delete (no invitations)', auto: 'new events' } },
   { app: 'Reminders', note: 'Lists & due dates', cells: { read: 'open · overdue · audit', export: true, import: '.md .json .csv', change: 'create · complete · reschedule · move', auto: 'create · complete · reschedule' } },
   { app: 'Safari', note: 'Open tabs', cells: { read: 'open tabs', export: true, import: false, change: 'tabs → note', auto: 'tabs → note' } },
   { app: 'Photos', note: 'Albums & metadata', cells: { read: 'albums · keywords · dates', export: 'files + XMP/JSON', import: 'folders → Photos', change: 'export · import', auto: false } },
@@ -281,7 +281,7 @@ const alternates = [
       },
       {
         label: '2 · Plan',
-        artifact: '26 MCP tools / CLI',
+        artifact: '27 MCP tools / CLI',
         title: 'Your AI proposes steps',
         body: 'Claude, Codex, Cursor, or Ollama reads DLP-filtered context and submits a typed change plan.',
       },
@@ -341,7 +341,7 @@ const alternates = [
   <Facts
     items={[
       { value: '9 macOS apps', label: 'Notes, Mail, Contacts, Calendar, Reminders, Safari, Photos, Music, and Shortcuts under one typed access layer' },
-      { value: '26 MCP tools', label: 'read, 360° context packs, plan creation & apply of approved plans — over MCP, agents can never approve writes' },
+      { value: '27 MCP tools', label: 'read, 360° context packs, plan creation & apply of approved plans — over MCP, agents can never approve writes' },
       { value: '3 presets', label: 'strict, balanced or open — one choice instead of a rulebook, explained by `macfly policy`' },
       { value: '6 formats', label: 'Markdown export for six apps + two-way import for Notes & Reminders (.md, .txt, .html, .json, .jsonl, .csv)' },
     ]}

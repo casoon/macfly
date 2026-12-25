@@ -203,6 +203,19 @@ pub struct CalendarEvent {
     pub all_day: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    /// Kennung für `calendar_update_event` und `calendar_delete_event`; Vorkommen einer Serie teilen sie.
+    #[serde(default)]
+    pub uid: String,
+    #[serde(default)]
+    pub recurring: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalendarSummary {
+    pub name: String,
+    pub writable: bool,
+    /// Ziel neuer Termine ohne Kalenderangabe.
+    pub default: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

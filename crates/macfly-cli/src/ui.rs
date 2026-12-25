@@ -327,6 +327,16 @@ pub fn render_mail_overview(ov: &MailOverview, color: ColorMode) {
     }
 }
 
+fn warnings_group(plan: &StoredPlan, title: String) -> Option<FindingGroup> {
+    if plan.warnings.is_empty() {
+        return None;
+    }
+    let group = FindingGroup::new(title).with_total_count(plan.warnings.len());
+    Some(plan.warnings.iter().fold(group, |g, w| {
+        g.add_finding(Finding::new(Tone::Warning, w.clone()))
+    }))
+}
+
 pub fn render_plan(plan: &StoredPlan, color: ColorMode) {
     let console = Console::stdout(color);
     let verdict = match plan.status {
@@ -367,6 +377,9 @@ pub fn render_plan(plan: &StoredPlan, color: ColorMode) {
         ops = ops.add_finding(Finding::new(tone, op.detailed_preview().join("\n")));
     }
     report = report.add_group(ops);
+    if let Some(g) = warnings_group(plan, "Warnings".to_string()) {
+        report = report.add_group(g);
+    }
 
     match plan.status {
         PlanStatus::PendingApproval => {
@@ -538,6 +551,9 @@ pub fn render_plan_for_approval(plan: &StoredPlan, color: ColorMode, lang: Lang,
         group = group.add_finding(Finding::new(tone, text));
     }
     report = report.add_group(group);
+    if let Some(g) = warnings_group(plan, lang.t("Achtung", "Please note")) {
+        report = report.add_group(g);
+    }
 
     if details {
         let mut all = FindingGroup::new(lang.t("Alle Einzelheiten", "All details"))

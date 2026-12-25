@@ -1,3 +1,4 @@
+pub mod calendar;
 pub mod config;
 pub mod dlp;
 pub mod error;

@@ -266,7 +266,7 @@ fn raw_tool_definitions() -> Value {
         },
         {
             "name": "calendar_events",
-            "description": "Liest kommende Termine der nächsten N Tage aus Apple Calendar.",
+            "description": "Liest kommende Termine der nächsten N Tage aus Apple Calendar, auch die Vorkommen von Serien. Zeiten lokal mit UTC-Abstand; `uid` ist die Kennung für calendar_update_event und calendar_delete_event.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -275,6 +275,11 @@ fn raw_tool_definitions() -> Value {
                     "limit": { "type": "integer", "default": 50 }
                 }
             }
+        },
+        {
+            "name": "calendar_list",
+            "description": "Listet die Kalender mit Schreibrecht (`writable`); `default` markiert das Ziel neuer Termine ohne Kalenderangabe.",
+            "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "reminders_list",
@@ -398,7 +403,7 @@ fn raw_tool_definitions() -> Value {
         },
         {
             "name": "plan_create",
-            "description": "Erstellt einen geprüften Änderungsplan; alle Änderungen an Notes, Mail, Reminders, Calendar, Photos, Music, Shortcuts und Dateien laufen nur hierüber. Führt NICHT direkt aus. Aufbau: {\"summary\": \"...\", \"operations\": [{\"action\": \"mail_move_batch\", ...}]}. Die Felder jeder Operation liefert `plan_schema` (Aktionen: notes_create, notes_create_folder, notes_append, notes_move, notes_move_folder_contents, notes_delete_empty_folder, mail_create_draft, mail_create_mailbox, mail_mark_read, mail_move, mail_move_batch, mail_flag, mail_save_attachments, reminders_create/complete/reschedule/move, calendar_create_event, photos_export, photos_import, music_playlist_add, shortcuts_run, files_trash). Mail-Operationen brauchen immer `local_id` UND `subject` aus `mail_list`; viele Mails gehören in EINE `mail_move_batch`-Operation. Je nach Sicherheitsstufe des Profils ist der Plan sofort freigegeben (status `approved`, dann `plan_apply` aufrufen) oder wartet auf die Freigabe des Nutzers im Terminal (status `pending_approval`, dann dem Nutzer `macfly plan approve <plan_id>` nennen; die Freigabe führt den Plan sofort aus). Pläne verfallen nach 15 Minuten.",
+            "description": "Erstellt einen geprüften Änderungsplan; alle Änderungen an Notes, Mail, Reminders, Calendar, Photos, Music, Shortcuts und Dateien laufen nur hierüber. Führt NICHT direkt aus. Aufbau: {\"summary\": \"...\", \"operations\": [{\"action\": \"mail_move_batch\", ...}]}. Die Felder jeder Operation liefert `plan_schema` (Aktionen: notes_create, notes_create_folder, notes_append, notes_move, notes_move_folder_contents, notes_delete_empty_folder, mail_create_draft, mail_create_mailbox, mail_mark_read, mail_move, mail_move_batch, mail_flag, mail_save_attachments, reminders_create/complete/reschedule/move, calendar_create_event, calendar_update_event, calendar_delete_event, photos_export, photos_import, music_playlist_add, shortcuts_run, files_trash). Mail-Operationen brauchen immer `local_id` UND `subject` aus `mail_list`; viele Mails gehören in EINE `mail_move_batch`-Operation. Je nach Sicherheitsstufe des Profils ist der Plan sofort freigegeben (status `approved`, dann `plan_apply` aufrufen) oder wartet auf die Freigabe des Nutzers im Terminal (status `pending_approval`, dann dem Nutzer `macfly plan approve <plan_id>` nennen; die Freigabe führt den Plan sofort aus). Enthält der Plan `warnings`, zeige sie dem Nutzer vor dem Ausführen. Pläne verfallen nach 15 Minuten.",
             "inputSchema": {
                 "type": "object",
                 "required": ["operations"],
@@ -538,6 +543,10 @@ pub(crate) fn dispatch_tool(
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
             Ok(serde_json::to_value(cal.events(days, filter, limit)?)?)
         }
+        "calendar_list" => {
+            let cal = CalendarAdapter::new(cfg.script_timeout_secs);
+            Ok(json!({ "schema_version": "1.0", "calendars": cal.list()? }))
+        }
         "reminders_list" => {
             let rem = RemindersAdapter::new(cfg.script_timeout_secs);
             let filter = args.get("list").and_then(Value::as_str);
@@ -642,6 +651,8 @@ pub(crate) fn dispatch_tool(
             let proposal: PlanProposal = serde_json::from_value(args.clone())?;
             let store = PlanStore::default_store();
             let stored = store.create(profile_name, profile, proposal, 900)?;
+            let stored = CalendarAdapter::new(cfg.script_timeout_secs)
+                .warn_about_duplicates(&store, stored)?;
             Ok(serde_json::to_value(stored.for_output())?)
         }
         "plan_schema" => {
@@ -717,7 +728,7 @@ mod tests {
     fn mcp_tools_have_annotations_and_never_expose_approve() {
         let tools = tool_definitions();
         let arr = tools.as_array().expect("tools must be an array");
-        assert_eq!(arr.len(), 26);
+        assert_eq!(arr.len(), 27);
         for tool in arr {
             let name = tool["name"].as_str().unwrap();
             assert_ne!(name, "plan_approve");
