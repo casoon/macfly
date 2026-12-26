@@ -1,0 +1,28 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist'. release.yml is generated from this file by `dist generate`;
+# never edit release.yml by hand (its plan job fails when it drifts).
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.34.0"
+# CI backends to support
+ci = "github"
+# MacFly automates macOS apps: macOS only, so only the shell installer
+installers = ["shell"]
+# Same archive names as earlier releases (macfly-<target>.tar.gz)
+unix-archive = ".tar.gz"
+# Target platforms to build apps for (Rust target-triple syntax)
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+# Users without Rust have no ~/.cargo, so install into the user's bin directory
+install-path = ["$XDG_BIN_HOME/", "~/.local/bin"]
+# Whether to install an updater program
+install-updater = false
+# Signed build provenance for every release file (release-integrity); in the
+# host phase, so the installer is covered as well as the archives
+github-attestations = true
+github-attestations-phase = "host"
+# Embed the dependency list in the binary, so `cargo audit bin macfly` can check it
+cargo-auditable = true
+# CycloneDX SBOM per release
+cargo-cyclonedx = true
