@@ -130,9 +130,12 @@ pub struct NewReminder {
     #[serde(default)]
     pub notes: Option<String>,
     /// Fällig: `2026-12-24T09:00` oder ganztägig `2026-12-24`.
-    /// Zugleich die Benachrichtigung: Per Skript führt Erinnerungen beides als einen Zeitpunkt.
+    /// Ohne `remind_at` zugleich die Benachrichtigung.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
+    /// Eigener Zeitpunkt der Benachrichtigung (`2026-12-23T09:00`), nur zusammen mit `due`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<ReminderPriority>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -455,17 +458,35 @@ impl NewReminder {
                 "reminders.create: `due` muss `YYYY-MM-DDTHH:MM` oder `YYYY-MM-DD` (ganztägig) sein",
             ));
         }
+        if let Some(at) = &self.remind_at {
+            if !is_local_iso(at) {
+                return Err(plan_error(
+                    "reminders.create: `remind_at` muss `YYYY-MM-DDTHH:MM` sein",
+                ));
+            }
+            if self.due.is_none() {
+                return Err(plan_error(
+                    "reminders.create: `remind_at` braucht `due`; für nur einen Zeitpunkt reicht `due`",
+                ));
+            }
+        }
         Ok(())
     }
 
-    /// Kurzform von Fälligkeit, Priorität und Markierung.
+    /// Kurzform von Fälligkeit, Benachrichtigung, Priorität und Markierung.
     pub fn extras(&self, lang: Lang) -> String {
         let mut out = String::new();
-        if let Some(due) = &self.due {
-            out.push_str(&format!(
+        match (&self.due, &self.remind_at) {
+            (Some(due), Some(at)) => out.push_str(&format!(
+                " · {} {due} · {} {at}",
+                lang.t("fällig", "due"),
+                lang.t("Hinweis", "notification")
+            )),
+            (Some(due), None) => out.push_str(&format!(
                 " · {} {due}",
                 lang.t("fällig mit Hinweis", "due with notification")
-            ));
+            )),
+            (None, _) => {}
         }
         if let Some(p) = self.priority {
             out.push_str(&format!(
@@ -875,5 +896,23 @@ mod tests {
         assert!(r("2026-12-24").validate().is_ok());
         assert!(r("2026-12-24T09:00").validate().is_ok());
         assert!(r("morgen").validate().is_err());
+    }
+
+    #[test]
+    fn reminders_take_a_separate_notification_time() {
+        let r = |due: Option<&str>, at: &str| NewReminder {
+            title: "x".to_string(),
+            due: due.map(str::to_string),
+            remind_at: Some(at.to_string()),
+            ..Default::default()
+        };
+        let ok = r(Some("2026-12-24"), "2026-12-23T09:00");
+        assert!(ok.validate().is_ok());
+        assert_eq!(
+            ok.extras(Lang::En),
+            " · due 2026-12-24 · notification 2026-12-23T09:00"
+        );
+        assert!(r(Some("2026-12-24"), "2026-12-23").validate().is_err());
+        assert!(r(None, "2026-12-23T09:00").validate().is_err());
     }
 }

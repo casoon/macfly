@@ -144,7 +144,7 @@ macfly context weekly-review`,
       'An audit: overdue, without a due date, duplicate titles, very old open items, empty lists',
     ],
     plans: [
-      { action: 'reminders_create', risk: 'Low', text: 'Create a reminder with due date, priority or flag' },
+      { action: 'reminders_create', risk: 'Low', text: 'Create a reminder with due date, notification, priority or flag' },
       { action: 'reminders_complete', risk: 'Low', text: 'Complete reminders, or reopen them' },
       { action: 'reminders_reschedule', risk: 'Low', text: 'Set a new due date' },
       { action: 'reminders_move', risk: 'Medium', text: 'Move reminders to another list' },

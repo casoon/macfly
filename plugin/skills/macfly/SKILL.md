@@ -251,16 +251,17 @@ Fields:
 Example: `{"action":"mail_save_attachments","account":"iCloud","mailbox":"INBOX","messages":[{"local_id":"122193","subject":"Invoice 2026-11"}],"destination":"~/Documents/Invoices","ext":["pdf"]}`
 
 ### `reminders_create` — Reminders (risk: low)
-Create a reminder, optionally with a due date that also notifies.
-List names come from `reminders_list`; an unknown list is an error. Times are local, without time zone. The notification comes at `due`; a separate notification time is not possible, use a second reminder or a calendar alert.
+Create a reminder, optionally with due date and notification.
+List names come from `reminders_list`; an unknown list is an error. Times are local, without time zone. The notification comes at `due` unless `remind_at` sets another time; `remind_at` needs the macOS permission for Reminders in addition to Automation.
 Fields:
 - `list` (string, optional): Reminders list; omit for the default list
 - `title` (string, required): Title
 - `notes` (string, optional): Notes text
-- `due` (string, optional): Due date and notification YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day
+- `due` (string, optional): Due date YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day; also the notification unless remind_at is set
+- `remind_at` (string, optional): Separate notification time YYYY-MM-DDTHH:MM; requires due
 - `priority` (low|medium|high, optional): Priority
 - `flagged` (boolean, optional): Flag the reminder
-Example: `{"action":"reminders_create","list":"Work","title":"Send invoice","notes":"Client X","due":"2026-12-24T09:00"}`
+Example: `{"action":"reminders_create","list":"Work","title":"Send invoice","notes":"Client X","due":"2026-12-24","remind_at":"2026-12-23T09:00"}`
 
 ### `reminders_complete` — Reminders (risk: low)
 Complete reminders (or reopen them).

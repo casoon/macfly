@@ -370,7 +370,8 @@ and reported; `--scan-limit` (default 1000) bounds the search.
       "action": "reminders_create",
       "list": "Work",
       "title": "Send invoice",
-      "due": "2026-12-24T09:00"
+      "due": "2026-12-24",
+      "remind_at": "2026-12-23T09:00"
     }
   ]
 }
@@ -380,9 +381,14 @@ and reported; `--scan-limit` (default 1000) bounds the search.
 > is skipped and reported. A reminder gets a new ID when it moves to another list. Reminders are never deleted. `calendar_create_event` has no
 > attendees, so no invitations are sent. Times are local, `YYYY-MM-DDTHH:MM`.
 
-**Reminders.** `due` sets the due date and the notification in one (`YYYY-MM-DD` makes it
-all-day); scripts cannot set a separate notification time. `priority` (`low`, `medium`, `high`) and `flagged` are optional. An unknown
-list is an error, nothing is created in the default list instead.
+**Reminders.** `due` sets the due date (`YYYY-MM-DD` makes it all-day) and, on its own, the
+notification as well. `remind_at` sets a separate time for the notification. `priority`
+(`low`, `medium`, `high`) and `flagged` are optional. An unknown list is an error, nothing is
+created in the default list instead.
+
+`remind_at` needs one more macOS permission: access to Reminders for your terminal, in
+addition to Automation. macOS asks on first use; if it is missing, nothing is created and the
+error names the place: System Settings → Privacy & Security → Reminders.
 
 **New events.** `macfly calendar list` shows the calendars you can write to; without
 `calendar` the first writable one is used. Beyond the example above:
