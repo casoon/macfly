@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Releases:** releases are built by dist; the archives keep their names, but `macfly` now sits in a folder `macfly-<target>/` together with README, licences and changelog, and the combined checksum file is `sha256.sum` instead of `SHA256SUMS`. `install.sh` hands over to the release installer and still honours `MACFLY_VERSION` and `INSTALL_DIR`.
 - **Calendar, Reminders:** times in the output (`start_at`, `end_at`, `due_at`) are local with UTC offset, e.g. `2026-12-03T14:00:00+01:00`, instead of UTC.
 - **Pages:** the project site uses the current shared theme (0.30.4).
 - **Pages:** the footer links the matching CASOON service page.
@@ -23,6 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Install:** every release ships a shell installer (`macfly-installer.sh`) that verifies the SHA-256 checksum and installs into `~/.local/bin`. Details: [Getting Started](https://casoon.github.io/macfly/docs/guide/getting-started/).
+- **Releases:** a CycloneDX SBOM (`macfly.cdx.xml`), binaries built with `cargo auditable`, and signed build provenance for every release file including the installer.
 - **Calendar:** `calendar_create_event` and `calendar add` support alerts, all-day events, recurrence and URL; the plan warns if the same event already exists. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#reminders-and-calendar).
 - **Calendar:** `calendar_update_event` and `calendar_delete_event` change or remove events without attendees; deleting always needs approval.
 - **Calendar:** `calendar list` (MCP: `calendar_list`) shows the calendars, which ones are writable, and the default target.

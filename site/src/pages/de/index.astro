@@ -123,7 +123,7 @@ macfly context daily-brief --format agent | ollama run qwen2.5:14b \\
   "Fasse meine drei wichtigsten Prioritäten heute zusammen und markiere überfällige Aufgaben."`;
 
 const quickstartCode = `# 1. Installieren (ohne Cargo) & macOS-Zugriff prüfen
-curl -fsSL https://raw.githubusercontent.com/casoon/macfly/main/install.sh | bash
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/casoon/macfly/releases/latest/download/macfly-installer.sh | sh
 # oder: cargo install macfly
 macfly doctor
 macfly config init   # Sicherheits-Preset wählen: strict · balanced · open
@@ -158,7 +158,7 @@ const alternates = [
   >
     <Install
       commands={[
-        { label: 'Installer', command: 'curl -fsSL https://raw.githubusercontent.com/casoon/macfly/main/install.sh | bash' },
+        { label: 'Installer', command: "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/casoon/macfly/releases/latest/download/macfly-installer.sh | sh" },
         { label: 'Cargo', command: 'cargo install macfly' },
         { label: 'Claude MCP', command: 'claude mcp add macfly -- macfly mcp --profile default' },
       ]}
