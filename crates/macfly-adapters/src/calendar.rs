@@ -396,6 +396,7 @@ impl RemindersAdapter {
                 "title": r.title,
                 "notes": r.notes,
                 "due": r.due,
+                "remind_at": r.remind_at,
                 "priority": r.priority.map(|p| p.value()),
                 "flagged": r.flagged,
             }),

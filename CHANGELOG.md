@@ -26,7 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Calendar:** `calendar_create_event` and `calendar add` support alerts, all-day events, recurrence and URL; the plan warns if the same event already exists. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#reminders-and-calendar).
 - **Calendar:** `calendar_update_event` and `calendar_delete_event` change or remove events without attendees; deleting always needs approval.
 - **Calendar:** `calendar list` (MCP: `calendar_list`) shows the calendars, which ones are writable, and the default target.
-- **Reminders:** `reminders_create` sets a due date with notification, priority and flag.
+- **Reminders:** `reminders_create` sets a due date with notification, a separate notification time (`remind_at`, needs access to Reminders in the privacy settings), priority and flag. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#reminders-and-calendar).
 - **Plugin:** a Claude Code plugin brings the MCP server, the MacFly skill and the commands `/macfly:mail-triage`, `/macfly:daily-brief` and `/macfly:notes-cleanup`. Install with `/plugin marketplace add casoon/macfly`. A test keeps the bundled skill and version in step with the binary. Details: [MCP & agents](https://casoon.github.io/macfly/docs/guide/mcp-and-agents/).
 
 ## [0.14.0] - 2026-12-05

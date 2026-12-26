@@ -315,8 +315,8 @@ pub const ACTION_DOCS: &[ActionDoc] = &[
     ActionDoc {
         action: "reminders_create",
         app: "Reminders",
-        summary: "Create a reminder, optionally with a due date that also notifies.",
-        tips: "List names come from `reminders_list`; an unknown list is an error. Times are local, without time zone. The notification comes at `due`; a separate notification time is not possible, use a second reminder or a calendar alert.",
+        summary: "Create a reminder, optionally with due date and notification.",
+        tips: "List names come from `reminders_list`; an unknown list is an error. Times are local, without time zone. The notification comes at `due` unless `remind_at` sets another time; `remind_at` needs the macOS permission for Reminders in addition to Automation.",
         fields: &[
             f(
                 "list",
@@ -330,12 +330,18 @@ pub const ACTION_DOCS: &[ActionDoc] = &[
                 "due",
                 "string",
                 false,
-                "Due date and notification YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day",
+                "Due date YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day; also the notification unless remind_at is set",
+            ),
+            f(
+                "remind_at",
+                "string",
+                false,
+                "Separate notification time YYYY-MM-DDTHH:MM; requires due",
             ),
             f("priority", "low|medium|high", false, "Priority"),
             f("flagged", "boolean", false, "Flag the reminder"),
         ],
-        example: r#"{"action":"reminders_create","list":"Work","title":"Send invoice","notes":"Client X","due":"2026-12-24T09:00"}"#,
+        example: r#"{"action":"reminders_create","list":"Work","title":"Send invoice","notes":"Client X","due":"2026-12-24","remind_at":"2026-12-23T09:00"}"#,
     },
     ActionDoc {
         action: "reminders_complete",
