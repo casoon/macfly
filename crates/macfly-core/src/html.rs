@@ -10,6 +10,10 @@ static BLOCK_BREAK_RE: LazyLock<Regex> = LazyLock::new(|| {
 static LI_OPEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)<li\b[^>]*>").expect("li open regex"));
 static TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").expect("tag regex"));
+static ENTITY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,7});")
+        .expect("entity regex")
+});
 static MULTI_NL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\n{3,}").expect("multi newline regex"));
 
@@ -27,7 +31,13 @@ pub fn analyze_note_fidelity(html: &str, attachment_count: usize) -> FidelityInf
     let is_rich =
         has_attachments || has_tables || has_images || has_internal_links || has_checklists;
 
-    let (safe_mutations, blocked_mutations) = if is_rich {
+    // Ergänzen setzt den ganzen Text neu; Anhänge und Bilder stehen nicht darin und gingen verloren.
+    let (safe_mutations, blocked_mutations) = if has_attachments || has_images {
+        (
+            vec!["move".to_string()],
+            vec!["append".to_string(), "replace_body".to_string()],
+        )
+    } else if is_rich {
         (
             vec!["append".to_string(), "move".to_string()],
             vec!["replace_body".to_string()],
@@ -58,7 +68,7 @@ pub fn html_to_clean_text(html: &str) -> String {
     let with_bullets = LI_OPEN_RE.replace_all(html, "\n- ");
     let with_breaks = BLOCK_BREAK_RE.replace_all(&with_bullets, "\n");
     let stripped = TAG_RE.replace_all(&with_breaks, "");
-    let decoded = decode_basic_entities(&stripped);
+    let decoded = decode_entities(&stripped);
 
     let normalized_lines: Vec<String> = decoded.lines().map(|l| l.trim_end().to_string()).collect();
     let joined = normalized_lines.join("\n");
@@ -96,14 +106,70 @@ pub fn clean_mail_body(raw: &str) -> String {
     MULTI_NL_RE.replace_all(joined.trim(), "\n\n").into_owned()
 }
 
-fn decode_basic_entities(s: &str) -> String {
-    s.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
+/// Löst Entities in einem Durchgang auf (`&amp;lt;` bleibt `&lt;`); Unbekanntes bleibt stehen.
+fn decode_entities(s: &str) -> String {
+    ENTITY_RE
+        .replace_all(s, |c: &regex::Captures| {
+            let name = &c[1];
+            let decoded = match name.strip_prefix('#') {
+                Some(num) => match num.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => num.parse().ok(),
+                }
+                .and_then(char::from_u32),
+                None => named_entity(name),
+            };
+            match decoded {
+                Some('\u{a0}') => " ".to_string(),
+                Some(ch) => ch.to_string(),
+                None => c[0].to_string(),
+            }
+        })
+        .into_owned()
+}
+
+fn named_entity(name: &str) -> Option<char> {
+    Some(match name {
+        "nbsp" => ' ',
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "auml" => 'ä',
+        "ouml" => 'ö',
+        "uuml" => 'ü',
+        "Auml" => 'Ä',
+        "Ouml" => 'Ö',
+        "Uuml" => 'Ü',
+        "szlig" => 'ß',
+        "eacute" => 'é',
+        "egrave" => 'è',
+        "agrave" => 'à',
+        "ccedil" => 'ç',
+        "euro" => '€',
+        "sect" => '§',
+        "deg" => '°',
+        "copy" => '©',
+        "reg" => '®',
+        "trade" => '™',
+        "middot" => '·',
+        "bull" => '•',
+        "hellip" => '…',
+        "ndash" => '–',
+        "mdash" => '—',
+        "lsquo" => '‘',
+        "rsquo" => '’',
+        "sbquo" => '‚',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "bdquo" => '„',
+        "laquo" => '«',
+        "raquo" => '»',
+        "times" => '×',
+        "frac12" => '½',
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -120,11 +186,21 @@ mod tests {
     }
 
     #[test]
+    fn decodes_entities_once() {
+        assert_eq!(
+            html_to_clean_text("&Uuml;ber &#8364;&nbsp;5 &#x2013; &amp;lt; &unbekannt; R&D"),
+            "Über € 5 – &lt; &unbekannt; R&D"
+        );
+    }
+
+    #[test]
     fn protects_rich_notes_from_replace() {
         let html = "<div>Text</div><table><tr><td>A</td></tr></table>";
         let f = analyze_note_fidelity(html, 0);
         assert!(f.has_tables);
         assert!(f.blocked_mutations.iter().any(|m| m == "replace_body"));
         assert!(f.safe_mutations.iter().any(|m| m == "append"));
+        let with_file = analyze_note_fidelity("<div>Text</div>", 1);
+        assert!(with_file.blocked_mutations.iter().any(|m| m == "append"));
     }
 }

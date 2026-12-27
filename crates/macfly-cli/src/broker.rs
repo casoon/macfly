@@ -12,12 +12,14 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use macfly_core::config::{Config, ProfileConfig, data_dir};
+use macfly_core::config::{Config, ProfileConfig, data_dir, resolve_links};
 use macfly_core::error::MacflyError;
 use serde::{Deserialize, Serialize};
 
 const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
+/// Mail-Stapel laufen mit Pausen auch mal Stunden; ein Abbruch mittendrin wäre schlimmer als warten.
+const APPLY_TIMEOUT: Duration = Duration::from_secs(4 * 3600);
 
 /// Befehle, die der Broker ausführt. Alles andere (config, skill, schedule, mcp, broker, agent)
 /// bleibt dem Nutzer im Terminal vorbehalten.
@@ -43,7 +45,15 @@ const ALLOWED: &[&str] = &[
 /// `plan approve` ist absichtlich nicht dabei: Freigaben gibt nur ein Mensch im Terminal.
 const ALLOWED_PLAN: &[&str] = &["create", "list", "inspect", "apply"];
 /// Flags, mit denen ein Client Profil, Config oder Schwärzung selbst bestimmen könnte.
-const FORBIDDEN_FLAGS: &[&str] = &["--profile", "--config", "--no-redact", "--broker"];
+const FORBIDDEN_FLAGS: &[&str] = &[
+    "--profile",
+    "--config",
+    "--no-redact",
+    "--raw-html",
+    "--broker",
+];
+/// Flags, deren Wert eine Zieldatei oder ein Zielordner ist.
+const OUTPUT_FLAGS: &[&str] = &["--output", "--csv"];
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -88,11 +98,55 @@ pub fn client_socket(args: &[String]) -> Option<PathBuf> {
     }
 }
 
-/// Prüft die Argumente eines Clients; Fehler nennt den Grund.
-pub fn check_args(args: &[String]) -> Result<(), String> {
+/// Ein Client darf nur dorthin schreiben, wohin auch Exporte per Plan dürfen, nichts Vorhandenes
+/// ersetzen und nichts Verstecktes anlegen (`~/.zshenv` würde beim nächsten Terminal ausgeführt).
+/// Ein vorhandener Ordner muss leer sein: Der Export schreibt viele Dateien hinein.
+fn check_output(raw: &str, profile: &ProfileConfig) -> Result<String, String> {
+    let named = profile
+        .export
+        .check_destination(raw)
+        .map_err(|e| e.to_string())?;
+    // Weitergereicht wird der wirkliche Ort: Ein Link im Pfad könnte in einen versteckten führen.
+    let path = resolve_links(&named);
+    if path
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+    {
+        return Err(format!(
+            "'{raw}' ist versteckt oder liegt in einem versteckten Ordner"
+        ));
+    }
+    // PDF-Berichte legen ihren Quelltext als `.typ` daneben.
+    let source = path.with_extension("typ");
+    let is_pdf = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    for target in [&named, &path].into_iter().chain(is_pdf.then_some(&source)) {
+        // Ohne Auflösen: Auch ein Symlink ins Leere gilt als vorhanden.
+        let free = match std::fs::symlink_metadata(target) {
+            Ok(m) if m.is_dir() => {
+                std::fs::read_dir(target).is_ok_and(|mut entries| entries.next().is_none())
+            }
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        if !free {
+            return Err(format!(
+                "'{}' existiert schon; über den Broker sind nur neue Dateien und neue oder leere Ordner erlaubt",
+                target.display()
+            ));
+        }
+    }
+    Ok(path.display().to_string())
+}
+
+/// Prüft die Argumente eines Clients und gibt sie so zurück, wie sie laufen dürfen: Ziele stehen
+/// als der geprüfte, absolute Pfad darin (`~` löst sonst niemand auf). Ein Fehler nennt den Grund.
+pub fn check_args(args: &[String], profile: &ProfileConfig) -> Result<Vec<String>, String> {
+    let mut checked = args.to_vec();
     let mut positional = Vec::new();
     let mut skip = false;
-    for a in args {
+    for (i, a) in args.iter().enumerate() {
         if skip {
             skip = false;
             continue;
@@ -100,6 +154,17 @@ pub fn check_args(args: &[String]) -> Result<(), String> {
         let name = a.split('=').next().unwrap_or(a);
         if FORBIDDEN_FLAGS.contains(&name) {
             return Err(format!("Flag '{name}' ist über den Broker nicht erlaubt"));
+        }
+        if OUTPUT_FLAGS.contains(&name) {
+            if let Some((_, value)) = a.split_once('=') {
+                checked[i] = format!("{name}={}", check_output(value, profile)?);
+            } else {
+                let value = args.get(i + 1).map(String::as_str).unwrap_or_default();
+                let path = check_output(value, profile)?;
+                checked[i + 1] = path;
+                skip = true;
+            }
+            continue;
         }
         if a == "--format" || a == "--color" {
             skip = true;
@@ -129,7 +194,17 @@ pub fn check_args(args: &[String]) -> Result<(), String> {
             None => return Err("`plan` braucht einen Unterbefehl".to_string()),
         }
     }
-    Ok(())
+    Ok(checked)
+}
+
+/// Zeitlimit eines Befehls: Ausführen von Plänen und Mail-Regeln darf lange dauern.
+fn timeout_for(args: &[String]) -> Duration {
+    let has = |words: &[&str]| words.iter().all(|w| args.iter().any(|a| a == w));
+    if has(&["plan", "apply"]) || has(&["mail", "rules", "run"]) {
+        APPLY_TIMEOUT
+    } else {
+        COMMAND_TIMEOUT
+    }
 }
 
 fn run_command(req: &Request, pinned: &[String], exe: &Path) -> Result<Response, MacflyError> {
@@ -158,7 +233,7 @@ fn run_command(req: &Request, pinned: &[String], exe: &Path) -> Result<Response,
         let _ = err.read_to_string(&mut s);
         s
     });
-    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    let deadline = Instant::now() + timeout_for(&req.args);
     let code = loop {
         if let Some(status) = child.try_wait()? {
             break status.code().unwrap_or(1);
@@ -206,7 +281,7 @@ fn handle(stream: UnixStream, pinned: &[String], exe: &Path, ctx: &ToolContext) 
                     .clone()
                     .unwrap_or_else(|| serde_json::json!({})),
             ),
-            Ok(req) => match check_args(&req.args) {
+            Ok(mut req) => match check_args(&req.args, &ctx.profile).map(|args| req.args = args) {
                 Ok(()) => run_command(&req, pinned, exe).unwrap_or_else(|e| Response {
                     exit_code: 1,
                     stdout: String::new(),
@@ -361,6 +436,68 @@ mod tests {
         args.iter().map(|s| s.to_string()).collect()
     }
 
+    fn check_args(args: &[String]) -> Result<Vec<String>, String> {
+        super::check_args(args, &ProfileConfig::default())
+    }
+
+    #[test]
+    fn output_needs_an_allowed_place_and_never_replaces_a_file() {
+        let dir = std::env::temp_dir().join(format!("mfb-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("leerer Ordner")).unwrap();
+        std::fs::write(dir.join("da.md"), "x").unwrap();
+        std::fs::write(dir.join("b.typ"), "x").unwrap();
+        std::fs::create_dir_all(dir.join(".geheim")).unwrap();
+        std::os::unix::fs::symlink(dir.join(".geheim"), dir.join("offen")).unwrap();
+        std::os::unix::fs::symlink(dir.join("leer"), dir.join("link.md")).unwrap();
+        let mut profile = ProfileConfig::default();
+        profile.export.allow_dirs = vec![dir.display().to_string()];
+        let check = |target: &str, joined: bool| {
+            let p = dir.join(target).display().to_string();
+            let mut args = a(&["calendar", "export"]);
+            if joined {
+                args.push(format!("--output={p}"));
+            } else {
+                args.extend(["--output".to_string(), p]);
+            }
+            super::check_args(&args, &profile).is_ok()
+        };
+        for joined in [false, true] {
+            assert!(check("neu.md", joined));
+            assert!(check("leerer Ordner", joined));
+            for taken in [
+                "",
+                "da.md",
+                "b.pdf",
+                "link.md",
+                "../weg.md",
+                ".zshenv",
+                ".config/x.md",
+                "offen/x.md",
+                "offen/neu/x.md",
+            ] {
+                assert!(!check(taken, joined), "{taken}");
+            }
+        }
+        for outside in ["/etc/x.md", "relativ.md", ""] {
+            let args = a(&["music", "audit", "--csv", outside]);
+            assert!(super::check_args(&args, &profile).is_err(), "{outside}");
+        }
+        assert!(super::check_args(&a(&["notes", "export", "--output"]), &profile).is_err());
+        // Weitergereicht wird der aufgelöste Pfad.
+        let home = a(&["calendar", "export", "--output=~/macfly-gibt-es-nicht.md"]);
+        let passed = super::check_args(&home, &ProfileConfig::default()).unwrap();
+        assert!(passed[2].starts_with("--output=/"), "{passed:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn long_runs_get_more_time() {
+        assert_eq!(timeout_for(&a(&["plan", "apply", "p"])), APPLY_TIMEOUT);
+        assert_eq!(timeout_for(&a(&["mail", "rules", "run"])), APPLY_TIMEOUT);
+        assert_eq!(timeout_for(&a(&["mail", "list"])), COMMAND_TIMEOUT);
+    }
+
     #[test]
     fn allows_reads_and_plan_lifecycle_but_not_approval() {
         assert!(check_args(&a(&["--format", "agent", "notes", "list"])).is_ok());
@@ -377,6 +514,7 @@ mod tests {
         }
         assert!(check_args(&a(&["notes", "list", "--profile", "open"])).is_err());
         assert!(check_args(&a(&["notes", "read", "x", "--no-redact"])).is_err());
+        assert!(check_args(&a(&["notes", "read", "x", "--raw-html"])).is_err());
         assert!(check_args(&a(&["--config=/tmp/x.json", "notes", "list"])).is_err());
         assert!(check_args(&a(&[])).is_err());
     }

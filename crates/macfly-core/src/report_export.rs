@@ -16,8 +16,8 @@ pub fn person_context_to_typst(ctx: &PersonContext) -> String {
         escape_typst(&ctx.query)
     ));
     out.push_str(&format!(
-        "#text(fill: rgb(\"#666666\"))[Profile: `{}` · Contacts: {} · Mails: {} · Notes: {} · Events: {} · Reminders: {}]\n\n",
-        escape_typst(&ctx.profile),
+        "#text(fill: rgb(\"#666666\"))[Profile: {} · Contacts: {} · Mails: {} · Notes: {} · Events: {} · Reminders: {}]\n\n",
+        typst_raw(&ctx.profile),
         ctx.contacts.len(),
         ctx.recent_mails.len(),
         ctx.matching_notes.len(),
@@ -57,8 +57,8 @@ pub fn person_context_to_typst(ctx: &PersonContext) -> String {
                 .and_then(|s| s.get(..10))
                 .unwrap_or("—");
             out.push_str(&format!(
-                "- `{}` *[{}]* {} — _{}_\n",
-                escape_typst(date),
+                "- {} *[{}]* {} — _{}_\n",
+                typst_raw(date),
                 escape_typst(&m.account),
                 escape_typst(&m.subject),
                 escape_typst(&m.sender)
@@ -78,9 +78,9 @@ pub fn person_context_to_typst(ctx: &PersonContext) -> String {
                 .and_then(|s| s.get(..10))
                 .unwrap_or("—");
             out.push_str(&format!(
-                "- `{}` `[{}]` *{}*\n",
-                escape_typst(date),
-                escape_typst(&n.folder_path),
+                "- {} {} *{}*\n",
+                typst_raw(date),
+                typst_raw(&format!("[{}]", n.folder_path)),
                 escape_typst(&n.title)
             ));
         }
@@ -98,8 +98,8 @@ pub fn person_context_to_typst(ctx: &PersonContext) -> String {
                 .and_then(|s| s.get(..16))
                 .unwrap_or("?");
             out.push_str(&format!(
-                "- *Event:* `{}` [{}] {}\n",
-                escape_typst(start),
+                "- *Event:* {} [{}] {}\n",
+                typst_raw(start),
                 escape_typst(&ev.calendar),
                 escape_typst(&ev.title)
             ));
@@ -201,8 +201,8 @@ pub fn daily_brief_to_typst(brief: &DailyBrief) -> String {
             .and_then(|s| s.get(..16))
             .unwrap_or("?");
         out.push_str(&format!(
-            "- `{}` *[{}]* {}\n",
-            escape_typst(start),
+            "- {} *[{}]* {}\n",
+            typst_raw(start),
             escape_typst(&ev.calendar),
             escape_typst(&ev.title)
         ));
@@ -236,8 +236,8 @@ pub fn daily_brief_to_typst(brief: &DailyBrief) -> String {
     ));
     for n in &brief.recent_notes {
         out.push_str(&format!(
-            "- `[{}]` *{}*\n",
-            escape_typst(&n.folder_path),
+            "- {} *{}*\n",
+            typst_raw(&format!("[{}]", n.folder_path)),
             escape_typst(&n.title)
         ));
     }
@@ -262,8 +262,8 @@ pub fn weekly_review_to_typst(rev: &WeeklyReviewContext) -> String {
     ));
     for n in &rev.recent_notes {
         out.push_str(&format!(
-            "- `[{}]` *{}*\n",
-            escape_typst(&n.folder_path),
+            "- {} *{}*\n",
+            typst_raw(&format!("[{}]", n.folder_path)),
             escape_typst(&n.title)
         ));
     }
@@ -296,27 +296,56 @@ pub fn weekly_review_to_typst(rev: &WeeklyReviewContext) -> String {
     ));
     for t in &rev.open_safari_tabs {
         out.push_str(&format!(
-            "- *{}* — `{}`\n",
+            "- *{}* — {}\n",
             escape_typst(&t.title),
-            escape_typst(&t.url)
+            typst_raw(&t.url)
         ));
     }
     out
 }
 
+/// Maskiert alles, was Typst in Fließtext als Auszeichnung liest: Absender wie `Name <a@b.de>` sind
+/// sonst ein Label, `]` beendet einen Block und `//` beginnt einen Kommentar.
 fn escape_typst(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('#', "\\#")
-        .replace('*', "\\*")
-        .replace('_', "\\_")
-        .replace('`', "\\`")
-        .replace('$', "\\$")
-        .replace('@', "\\@")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' | '#' | '*' | '_' | '`' | '$' | '@' | '<' | '>' | '[' | ']' | '~' | '/' | '"'
+            | '\'' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Text in Festbreitenschrift. Zwischen Backticks gäbe es keine Maskierung, daher als Zeichenkette.
+fn typst_raw(s: &str) -> String {
+    let text: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    format!(
+        "#raw(\"{}\")",
+        text.replace('\\', "\\\\").replace('"', "\\\"")
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typst_special_characters_are_escaped() {
+        assert_eq!(
+            escape_typst("Re: [x] A <a@b.de> // y"),
+            r"Re: \[x\] A \<a\@b.de\> \/\/ y"
+        );
+        assert_eq!(typst_raw("a`\"\\]"), r#"#raw("a`\"\\]")"#);
+    }
 
     #[test]
     fn renders_person_dossier_typst_and_md() {

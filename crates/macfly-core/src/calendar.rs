@@ -31,6 +31,7 @@ pub struct EventAlert {
 /// Neuer Termin (`calendar_create_event`). Keine Teilnehmer, es werden keine Einladungen verschickt.
 // Die neuen Felder werden nur geschrieben, wenn sie gesetzt sind: So bleibt der Hash älterer Pläne gültig.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewEvent {
     #[serde(default)]
     pub calendar: Option<String>,
@@ -123,6 +124,7 @@ impl ReminderPriority {
 
 /// Neue Erinnerung (`reminders_create`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewReminder {
     #[serde(default)]
     pub list: Option<String>,
@@ -142,26 +144,47 @@ pub struct NewReminder {
     pub flagged: bool,
 }
 
-/// Prüft grob `YYYY-MM-DDTHH:MM[:SS]` (lokale Zeit, ohne Zeitzone).
+/// Prüft `YYYY-MM-DDTHH:MM[:SS]` (lokale Zeit, ohne Zeitzone) samt gültigem Datum und Uhrzeit.
 pub fn is_local_iso(s: &str) -> bool {
-    let b = s.as_bytes();
-    (b.len() == 16 || b.len() == 19)
-        && b.iter().enumerate().all(|(i, c)| match i {
-            4 | 7 => *c == b'-',
-            10 => *c == b'T',
-            13 | 16 => *c == b':',
-            _ => c.is_ascii_digit(),
-        })
+    let Some((date, time)) = s.split_once('T') else {
+        return false;
+    };
+    let parts: Vec<&str> = time.split(':').collect();
+    (2..=3).contains(&parts.len())
+        && is_local_date(date)
+        && parts
+            .iter()
+            .zip([24, 60, 60])
+            .all(|(p, max)| p.len() == 2 && number(p).is_some_and(|n| n < max))
 }
 
-/// Prüft grob `YYYY-MM-DD`.
+/// Prüft `YYYY-MM-DD` samt Tageszahl des Monats: Ein 30. Februar würde sonst still zum 2. März.
 pub fn is_local_date(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 10
-        && b.iter().enumerate().all(|(i, c)| match i {
-            4 | 7 => *c == b'-',
-            _ => c.is_ascii_digit(),
-        })
+    let parts: Vec<&str> = s.split('-').collect();
+    let [y, m, d] = parts[..] else { return false };
+    if (y.len(), m.len(), d.len()) != (4, 2, 2) {
+        return false;
+    }
+    let (Some(y), Some(m), Some(d)) = (number(y), number(m), number(d)) else {
+        return false;
+    };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return false,
+    };
+    (1..=days).contains(&d)
+}
+
+/// Nur Ziffern, ohne das Vorzeichen, das `parse` erlauben würde.
+fn number(s: &str) -> Option<u32> {
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        s.parse().ok()
+    } else {
+        None
+    }
 }
 
 impl EventAlert {

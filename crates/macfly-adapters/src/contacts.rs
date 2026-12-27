@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use macfly_core::error::MacflyError;
 use macfly_core::model::{ContactSummary, ContactsAuditReport, ContactsListResult};
+use macfly_core::names::fold;
 use serde::Deserialize;
 
 use crate::jxa::run_jxa;
@@ -45,14 +46,18 @@ impl ContactsAdapter {
 
     pub fn audit(&self) -> Result<ContactsAuditReport, MacflyError> {
         let all = self.list(None, 0)?;
-        let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+        // Je Name in Vergleichsform: Schreibweise des ersten Kontakts und Anzahl.
+        let mut by_name: BTreeMap<String, (String, usize)> = BTreeMap::new();
         let mut by_email: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut empty_contacts = Vec::new();
 
         for c in &all.contacts {
-            let norm_name = c.name.trim().to_lowercase();
+            let norm_name = fold(c.name.trim());
             if !norm_name.is_empty() && norm_name != "(unbenannt)" {
-                *by_name.entry(c.name.clone()).or_insert(0) += 1;
+                by_name
+                    .entry(norm_name)
+                    .or_insert_with(|| (c.name.clone(), 0))
+                    .1 += 1;
             }
             for email in &c.emails {
                 let norm_email = email.trim().to_lowercase();
@@ -66,7 +71,7 @@ impl ContactsAdapter {
         }
 
         let duplicate_names: BTreeMap<String, usize> = by_name
-            .into_iter()
+            .into_values()
             .filter(|(_, count)| *count > 1)
             .collect();
         let duplicate_emails: BTreeMap<String, Vec<String>> = by_email

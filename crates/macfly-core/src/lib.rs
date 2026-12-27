@@ -8,6 +8,7 @@ pub mod journal;
 pub mod mail_trust;
 pub mod mail_undo;
 pub mod model;
+pub mod names;
 pub mod plan;
 pub mod plan_schema;
 pub mod plan_text;

@@ -653,7 +653,7 @@ pub(crate) fn dispatch_tool(
             let stored = store.create(profile_name, profile, proposal, 900)?;
             let stored = CalendarAdapter::new(cfg.script_timeout_secs)
                 .warn_about_duplicates(&store, stored)?;
-            Ok(serde_json::to_value(stored.for_output())?)
+            Ok(serde_json::to_value(stored.for_output(&profile.dlp))?)
         }
         "plan_schema" => {
             let action = args.get("action").and_then(Value::as_str);
@@ -672,7 +672,7 @@ pub(crate) fn dispatch_tool(
                 .ok_or_else(|| MacflyError::PlanError("Parameter `plan_id` fehlt".to_string()))?;
             let store = PlanStore::default_store();
             let stored = store.load(plan_id)?;
-            Ok(serde_json::to_value(stored.for_output())?)
+            Ok(serde_json::to_value(stored.for_output(&profile.dlp))?)
         }
         "plan_apply" => {
             let plan_id = args

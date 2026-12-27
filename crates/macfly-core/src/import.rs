@@ -2,8 +2,12 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::calendar::{is_local_date, is_local_iso};
 use crate::error::MacflyError;
 use crate::html::html_to_clean_text;
+
+/// Steht bei Exporten aus Windows-Programmen am Dateianfang.
+const BOM: char = '\u{feff}';
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedNote {
@@ -17,6 +21,8 @@ pub struct ImportedReminder {
     pub title: String,
     pub notes: Option<String>,
     pub list_override: Option<String>,
+    /// Fälligkeit (`JJJJ-MM-TT`, auch mit `THH:MM`), sofern die Datei sie nennt.
+    pub due: Option<String>,
 }
 
 /// Unterstützte Dateiendungen für `macfly notes import`.
@@ -86,7 +92,12 @@ pub fn parse_reminders_from_str(
 }
 
 fn parse_note_markdown(raw: &str, fallback_title: &str) -> ImportedNote {
-    let mut body = raw.trim().to_string();
+    // Windows-Zeilenenden: sonst wird das Frontmatter nicht erkannt.
+    let mut body = raw
+        .trim_start_matches(BOM)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string();
     let mut fm_title: Option<String> = None;
     let mut fm_folder: Option<String> = None;
 
@@ -307,17 +318,45 @@ fn parse_reminders_markdown(raw: &str) -> Vec<ImportedReminder> {
             .strip_prefix("- [ ] ")
             .or_else(|| trimmed.strip_prefix("* [ ] "));
         if let Some(task) = item {
-            let title = task.trim();
-            if !title.is_empty() {
-                out.push(ImportedReminder {
-                    title: title.to_string(),
-                    notes: None,
-                    list_override: None,
-                });
+            let item = parse_exported_task(task.trim());
+            if !item.title.is_empty() {
+                out.push(item);
             }
         }
     }
     out
+}
+
+/// Aufgabe aus einer Checkliste. `macfly reminders export` schreibt Liste und Fälligkeit dazu:
+/// `[Liste]` in Backticks davor, `*(due: JJJJ-MM-TT)*` dahinter, mit Uhrzeit als `JJJJ-MM-TTTHH:MM`.
+fn parse_exported_task(task: &str) -> ImportedReminder {
+    let mut title = task;
+    let mut list_override = None;
+    let mut due = None;
+    if let Some((list, rest)) = title
+        .strip_prefix("`[")
+        .and_then(|rest| rest.split_once("]`"))
+        && !list.trim().is_empty()
+        && !rest.trim().is_empty()
+    {
+        list_override = Some(list.trim().to_string());
+        title = rest.trim();
+    }
+    if let Some((rest, date)) = title
+        .strip_suffix(")*")
+        .and_then(|rest| rest.rsplit_once("*(due: "))
+        && (is_local_date(date) || is_local_iso(date))
+        && !rest.trim().is_empty()
+    {
+        due = Some(date.to_string());
+        title = rest.trim();
+    }
+    ImportedReminder {
+        title: title.to_string(),
+        notes: None,
+        list_override,
+        due,
+    }
 }
 
 fn parse_reminders_txt(raw: &str) -> Vec<ImportedReminder> {
@@ -339,6 +378,7 @@ fn parse_reminders_txt(raw: &str) -> Vec<ImportedReminder> {
                 title: clean.to_string(),
                 notes: None,
                 list_override: None,
+                due: None,
             });
         }
     }
@@ -390,6 +430,7 @@ fn reminder_from_json_value(val: &Value) -> Option<ImportedReminder> {
             title: t.to_string(),
             notes: None,
             list_override: None,
+            due: None,
         });
     }
     let obj = val.as_object()?;
@@ -403,6 +444,7 @@ fn reminder_from_json_value(val: &Value) -> Option<ImportedReminder> {
         title,
         notes,
         list_override,
+        due: None,
     })
 }
 
@@ -442,13 +484,40 @@ fn parse_reminders_csv(raw: &str) -> Result<Vec<ImportedReminder>, MacflyError> 
             title,
             notes,
             list_override,
+            due: None,
         });
     }
     Ok(out)
 }
 
+/// Trennzeichen laut Kopfzeile: das häufigste von Komma, Semikolon (Excel und Numbers auf Deutsch)
+/// und Tabulator; bei Gleichstand das Komma.
+fn csv_delimiter(input: &str) -> char {
+    let mut in_quotes = false;
+    let mut counts = [('\t', 0usize), (';', 0), (',', 0)];
+    for c in input.trim_start().chars() {
+        match c {
+            '"' => in_quotes = !in_quotes,
+            '\n' | '\r' if !in_quotes => break,
+            _ if !in_quotes => {
+                if let Some(entry) = counts.iter_mut().find(|(d, _)| *d == c) {
+                    entry.1 += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    counts
+        .iter()
+        .max_by_key(|(_, n)| *n)
+        .map_or(',', |(d, _)| *d)
+}
+
 /// Schlanker RFC-4180-CSV-Parser (unterstützt Anführungszeichen, `""`-Escapes und Zeilenumbrüche in Feldern).
+/// Anführungszeichen mitten im Feld (`5" Monitor`) sind normaler Text.
 pub fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
+    let input = input.trim_start_matches(BOM);
+    let delimiter = csv_delimiter(input);
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();
@@ -469,8 +538,11 @@ pub fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
             }
         } else {
             match c {
-                '"' => in_quotes = true,
-                ',' => {
+                '"' if field.trim().is_empty() => {
+                    field.clear();
+                    in_quotes = true;
+                }
+                _ if c == delimiter => {
                     row.push(std::mem::take(&mut field));
                 }
                 '\r' => {
@@ -559,6 +631,39 @@ mod tests {
         let notes_html = parse_notes_from_str(Path::new("clip.html"), html).unwrap();
         assert_eq!(notes_html[0].title, "Evernote Clip");
         assert!(notes_html[0].body.contains("Saved paragraph"));
+    }
+
+    #[test]
+    fn csv_accepts_semicolons_and_stray_quotes() {
+        let csv = format!("{BOM}Titel;Text\r\n5\" Monitor;\"a; \"\"b\"\"\"\r\nx, y;z\r\n");
+        assert_eq!(
+            parse_csv_rows(&csv),
+            [
+                ["Titel", "Text"],
+                ["5\" Monitor", "a; \"b\""],
+                ["x, y", "z"]
+            ]
+        );
+        assert_eq!(parse_csv_rows("a,b;c\n1,2"), [["a", "b;c"], ["1", "2"]]);
+    }
+
+    #[test]
+    fn frontmatter_with_windows_line_endings_is_read() {
+        let raw = "---\r\ntitle: \"T\"\r\nfolder: \"F\"\r\n---\r\nText\r\n";
+        let note = &parse_notes_from_str(Path::new("a.md"), raw).unwrap()[0];
+        assert_eq!((note.title.as_str(), note.body.as_str()), ("T", "Text"));
+        assert_eq!(note.folder_override.as_deref(), Some("F"));
+    }
+
+    #[test]
+    fn own_reminders_export_keeps_list_and_due_date() {
+        let md = "# Open Reminders\n\n- [ ] `[Büro]` Rechnung *(due: 2026-12-30)*\n- [ ] *(due: bald)* x\n- [ ] Um neun *(due: 2026-12-30T09:00)*\n";
+        let items = parse_reminders_from_str(Path::new("a.md"), md).unwrap();
+        assert_eq!(items[0].title, "Rechnung");
+        assert_eq!(items[0].list_override.as_deref(), Some("Büro"));
+        assert_eq!(items[0].due.as_deref(), Some("2026-12-30"));
+        assert_eq!(items[1].title, "*(due: bald)* x");
+        assert_eq!(items[2].due.as_deref(), Some("2026-12-30T09:00"));
     }
 
     #[test]

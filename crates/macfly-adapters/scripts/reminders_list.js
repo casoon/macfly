@@ -36,10 +36,16 @@ function localIso(d) {
   const limit = Number(input.limit ?? 50);
 
   const nowMs = Date.now();
+  const today = new Date();
+  const todayMs = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  // Ganztägiges liegt auf Mitternacht und ist erst am nächsten Tag überfällig.
+  const isOverdue = (d) =>
+    d.getHours() + d.getMinutes() + d.getSeconds() === 0 ? d.getTime() < todayMs : d.getTime() < nowMs;
   const Reminders = Application("Reminders");
   const lists = Reminders.lists();
   const out = [];
   const listSummaries = [];
+  const unreadable = [];
 
   for (let i = 0; i < lists.length; i++) {
     const lst = lists[i];
@@ -49,34 +55,29 @@ function localIso(d) {
     // Batch property fetch on open reminders (3 Apple Events per list instead of N*3)
     const open = lst.reminders.whose({ completed: false });
     let names = [];
+    let ids = [];
+    let dues = [];
     try {
       names = open.name() || [];
+      if (names.length > 0) {
+        ids = open.id() || [];
+        dues = open.dueDate() || [];
+      }
     } catch (_) {
-      names = [];
+      unreadable.push(listName);
+      continue;
     }
     listSummaries.push({ name: listName, open_count: names.length });
     if (names.length === 0) continue;
 
-    let ids = [];
     let created = [];
-    try {
-      ids = open.id() || [];
-    } catch (_) {
-      ids = new Array(names.length).fill("");
-    }
     try {
       created = open.creationDate() || [];
     } catch (_) {
       created = new Array(names.length).fill(null);
     }
 
-    let dues = [];
     let priorities = [];
-    try {
-      dues = open.dueDate() || [];
-    } catch (_) {
-      dues = new Array(names.length).fill(null);
-    }
     try {
       priorities = open.priority() || [];
     } catch (_) {
@@ -89,7 +90,7 @@ function localIso(d) {
       let overdue = false;
       if (dues[j]) {
         due = localIso(dues[j]);
-        overdue = dues[j].getTime() < nowMs;
+        overdue = isOverdue(dues[j]);
       }
       if (overdueOnly && !overdue) continue;
 
@@ -113,6 +114,7 @@ function localIso(d) {
   return JSON.stringify({
     total_matched: out.length,
     lists: listSummaries,
+    unreadable_lists: unreadable,
     reminders: limit > 0 ? out.slice(0, limit) : out,
   });
 })();

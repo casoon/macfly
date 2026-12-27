@@ -44,8 +44,12 @@ function readDetails(events, indexes, total) {
   const limit = Number(input.limit ?? 50);
 
   const now = new Date();
-  const startMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0).getTime();
-  const endMs = startMs + days * 24 * 60 * 60 * 1000;
+  // Fenster nach Kalendertagen (Tage mit Zeitumstellung haben 23 oder 25 Stunden), Ende ausgeschlossen.
+  const day = (offset) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset).getTime();
+  const startMs = day(0);
+  const endMs = day(days);
+  // Früher begonnene Termine können noch laufen. Weiter zurück zu suchen wäre zu langsam.
+  const fromMs = day(-31);
 
   const Calendar = Application("Calendar");
   const cals = Calendar.calendars();
@@ -67,13 +71,19 @@ function readDetails(events, indexes, total) {
     try {
       const starts = (cal.events.startDate() || []).map((d) => (d ? d.getTime() : NaN));
       const rules = cal.events.recurrence() || [];
-      const inWindow = (ms) => ms >= startMs && ms <= endMs;
+      const near = (ms) => ms >= fromMs && ms < endMs;
+      const stillRunning = (j, hits) => {
+        const end = cal.events[j].endDate();
+        return Boolean(end) && hits.some((ms) => ms + end.getTime() - starts[j] > startMs);
+      };
 
       const candidates = [];
       starts.forEach((ms, j) => {
         if (isNaN(ms)) return;
-        const hits = rules[j] ? expandSeries(ms, rules[j], [], startMs, endMs) : null;
-        if (inWindow(ms) || (rules[j] && (hits === null || hits.length > 0))) candidates.push(j);
+        const hits = rules[j] ? expandSeries(ms, rules[j], [], fromMs, endMs - 1) : near(ms) ? [ms] : [];
+        if (hits === null || hits.some((x) => x >= startMs) || (hits.length > 0 && stillRunning(j, hits))) {
+          candidates.push(j);
+        }
       });
       if (candidates.length === 0) continue;
       const details = readDetails(cal.events, candidates, starts.length);
@@ -89,10 +99,10 @@ function readDetails(events, indexes, total) {
       for (const j of candidates) {
         const d = details[j];
         const group = rules[j] ? series[String(d.uid)] : [j];
-        let times = inWindow(starts[j]) ? [starts[j]] : [];
+        let times = near(starts[j]) ? [starts[j]] : [];
         if (rules[j] && group[0] === j) {
           const skip = (d.excluded || []).map((x) => x.getTime()).concat(group.slice(1).map((k) => starts[k]));
-          const all = expandSeries(starts[j], rules[j], skip, startMs, endMs);
+          const all = expandSeries(starts[j], rules[j], skip, fromMs, endMs - 1);
           if (all === null) unexpanded.push(String(d.title || "(Ohne Titel)"));
           else times = all;
         }
@@ -102,17 +112,17 @@ function readDetails(events, indexes, total) {
         const span = e ? Math.round((midnight(e) - midnight(s)) / 86400000) : 0;
         for (const ms of times) {
           const at = new Date(ms);
+          const endAt = e
+            ? new Date(at.getFullYear(), at.getMonth(), at.getDate() + span, e.getHours(), e.getMinutes(), e.getSeconds())
+            : null;
+          if (ms < startMs && !(endAt && endAt.getTime() > startMs)) continue;
           out.push({
             ms: ms,
             event: {
               calendar: calName,
               title: String(d.title || "(Ohne Titel)"),
               start_at: localIso(at),
-              end_at: e
-                ? localIso(
-                    new Date(at.getFullYear(), at.getMonth(), at.getDate() + span, e.getHours(), e.getMinutes(), e.getSeconds())
-                  )
-                : null,
+              end_at: endAt ? localIso(endAt) : null,
               all_day: Boolean(d.allDay),
               location: d.location ? String(d.location) : null,
               uid: String(d.uid || ""),

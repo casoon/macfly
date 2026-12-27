@@ -5,10 +5,11 @@
 //! geschwärzte Text; die Datei ist nur für den Nutzer lesbar (`0600`).
 //! Private Apple-Datenbanken werden nie angefasst.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use macfly_core::config::ProfileConfig;
 use macfly_core::error::MacflyError;
+use macfly_core::model::compute_sha256_hex;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
@@ -23,6 +24,7 @@ pub struct SearchIndex {
 pub struct IndexHit {
     pub id: String,
     pub source: String,
+    pub account: String,
     pub title: String,
     pub container: String,
     pub date: Option<String>,
@@ -61,6 +63,33 @@ fn fts_query(input: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
+/// Datei des Index für ein Profil. Jedes Profil hat seinen eigenen: Was eines lesen darf, soll
+/// ein strengeres nicht über die Suche finden.
+pub fn index_path(data_dir: &Path, profile_name: &str) -> PathBuf {
+    let safe: String = profile_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    let hash = compute_sha256_hex(profile_name);
+    data_dir.join(format!("index-{safe}-{}.sqlite", &hash[..8]))
+}
+
+/// Ob das Profil den Fundort heute noch erlaubt (der Index kann älter sein als die Config).
+fn hit_allowed(hit: &IndexHit, profile: &ProfileConfig) -> bool {
+    if hit.source == "notes" {
+        return profile.notes.is_account_allowed(&hit.account)
+            && profile.notes.is_folder_allowed(&hit.container);
+    }
+    // Mail-Fundorte heißen `Konto/Postfach`.
+    let mailbox = hit.container.strip_prefix(hit.account.as_str());
+    mailbox
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|mailbox| {
+            profile.mail.is_account_allowed(&hit.account)
+                && profile.mail.is_mailbox_allowed(mailbox)
+        })
+}
+
 impl SearchIndex {
     pub fn open(path: &Path) -> Result<Self, MacflyError> {
         if let Some(dir) = path.parent() {
@@ -77,6 +106,7 @@ impl SearchIndex {
                 rowid INTEGER PRIMARY KEY,
                 id TEXT NOT NULL UNIQUE,
                 source TEXT NOT NULL,
+                account TEXT NOT NULL,
                 title TEXT NOT NULL,
                 container TEXT NOT NULL,
                 date TEXT,
@@ -104,6 +134,7 @@ impl SearchIndex {
         &mut self,
         id: &str,
         source: &str,
+        account: &str,
         title: &str,
         container: &str,
         date: Option<&str>,
@@ -121,8 +152,8 @@ impl SearchIndex {
                 .map_err(db_err)?;
         }
         tx.execute(
-            "INSERT INTO docs (id, source, title, container, date, stamp) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![id, source, title, container, date, stamp],
+            "INSERT INTO docs (id, source, account, title, container, date, stamp) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![id, source, account, title, container, date, stamp],
         )
         .map_err(db_err)?;
         let rowid = tx.last_insert_rowid();
@@ -190,6 +221,7 @@ impl SearchIndex {
                     self.upsert(
                         &key,
                         "notes",
+                        &d.account,
                         &d.title,
                         &d.folder_path,
                         d.modified_at.as_deref(),
@@ -243,6 +275,7 @@ impl SearchIndex {
                     self.upsert(
                         &key,
                         "mail",
+                        &d.account,
                         &title,
                         &format!("{}/{}", d.account, d.mailbox),
                         d.date_received.as_deref(),
@@ -260,6 +293,7 @@ impl SearchIndex {
 
     pub fn search(
         &self,
+        profile: &ProfileConfig,
         query: &str,
         source: Option<&str>,
         limit: usize,
@@ -270,27 +304,31 @@ impl SearchIndex {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT d.id, d.source, d.title, d.container, d.date,
+                "SELECT d.id, d.source, d.account, d.title, d.container, d.date,
                         snippet(fts, 1, '[', ']', ' … ', 12)
                  FROM fts JOIN docs d ON d.rowid = fts.rowid
                  WHERE fts MATCH ?1 AND (?2 IS NULL OR d.source = ?2)
-                 ORDER BY bm25(fts, 5.0, 1.0)
-                 LIMIT ?3",
+                 ORDER BY bm25(fts, 5.0, 1.0)",
             )
             .map_err(db_err)?;
         let rows = stmt
-            .query_map(params![q, source, limit as i64], |r| {
+            .query_map(params![q, source], |r| {
                 Ok(IndexHit {
                     id: r.get(0)?,
                     source: r.get(1)?,
-                    title: r.get(2)?,
-                    container: r.get(3)?,
-                    date: r.get(4)?,
-                    snippet: r.get::<_, String>(5)?.replace('\n', " "),
+                    account: r.get(2)?,
+                    title: r.get(3)?,
+                    container: r.get(4)?,
+                    date: r.get(5)?,
+                    snippet: r.get::<_, String>(6)?.replace('\n', " "),
                 })
             })
             .map_err(db_err)?;
-        Ok(rows.filter_map(Result::ok).collect())
+        Ok(rows
+            .filter_map(Result::ok)
+            .filter(|h| hit_allowed(h, profile))
+            .take(limit)
+            .collect())
     }
 
     pub fn status(&self, path: &Path) -> Result<IndexStatus, MacflyError> {
@@ -328,6 +366,52 @@ impl SearchIndex {
 mod tests {
     use super::*;
 
+    fn any() -> ProfileConfig {
+        ProfileConfig::default()
+    }
+
+    #[test]
+    fn hits_respect_the_current_profile() {
+        let (mut idx, path) = temp_index("scope");
+        for (id, source, container) in [
+            ("notes:1", "notes", "Work/Privat"),
+            ("notes:2", "notes", "Work"),
+            ("mail:1", "mail", "A/B/Verträge/2025"),
+            ("mail:2", "mail", "A/B/INBOX"),
+        ] {
+            idx.upsert(id, source, "A/B", "Titel", container, None, "a", "geheim")
+                .unwrap();
+        }
+        let mut profile = any();
+        assert_eq!(idx.search(&profile, "geheim", None, 10).unwrap().len(), 4);
+        profile.notes.deny_folders = vec!["privat".to_string()];
+        profile.mail.deny_mailboxes = vec!["Verträge".to_string()];
+        let ids: Vec<String> = idx
+            .search(&profile, "geheim", None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&"notes:2".to_string()) && ids.contains(&"mail:2".to_string()));
+        // Die Grenze zählt erlaubte Treffer.
+        assert_eq!(idx.search(&profile, "geheim", None, 2).unwrap().len(), 2);
+        profile.notes.allow_accounts = vec!["iCloud".to_string()];
+        let left = idx.search(&profile, "geheim", None, 10).unwrap();
+        assert_eq!(
+            left.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+            ["mail:2"]
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn every_profile_has_its_own_index() {
+        let dir = Path::new("/x");
+        assert_ne!(index_path(dir, "a b"), index_path(dir, "a/b"));
+        assert_eq!(index_path(dir, "../b").parent(), Some(dir));
+    }
+
     fn temp_index(tag: &str) -> (SearchIndex, std::path::PathBuf) {
         let path =
             std::env::temp_dir().join(format!("macfly-index-{tag}-{}.sqlite", std::process::id()));
@@ -341,6 +425,7 @@ mod tests {
         idx.upsert(
             "notes:1",
             "notes",
+            "iCloud",
             "Steuer 2025",
             "Privat",
             None,
@@ -351,6 +436,7 @@ mod tests {
         idx.upsert(
             "mail:1",
             "mail",
+            "Work",
             "Rechnung",
             "Work/INBOX",
             None,
@@ -358,31 +444,36 @@ mod tests {
             "Bitte überweisen",
         )
         .unwrap();
-        assert_eq!(idx.search("steuerer", None, 10).unwrap().len(), 1);
+        assert_eq!(idx.search(&any(), "steuerer", None, 10).unwrap().len(), 1);
         assert_eq!(
-            idx.search("ueberweisen OR \"(", Some("mail"), 10)
+            idx.search(&any(), "ueberweisen OR \"(", Some("mail"), 10)
                 .unwrap()
                 .len(),
             0
         );
-        assert_eq!(idx.search("Rechnung", Some("notes"), 10).unwrap().len(), 0);
-        assert_eq!(idx.search("   ", None, 10).unwrap().len(), 0);
+        assert_eq!(
+            idx.search(&any(), "Rechnung", Some("notes"), 10)
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(idx.search(&any(), "   ", None, 10).unwrap().len(), 0);
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn upsert_replaces_and_unchanged_is_detected() {
         let (mut idx, path) = temp_index("upsert");
-        idx.upsert("notes:1", "notes", "A", "F", None, "v1", "alpha")
+        idx.upsert("notes:1", "notes", "K", "A", "F", None, "v1", "alpha")
             .unwrap();
         assert!(idx.is_current("notes:1", "v1").unwrap());
-        idx.upsert("notes:1", "notes", "A", "F", None, "v2", "beta")
+        idx.upsert("notes:1", "notes", "K", "A", "F", None, "v2", "beta")
             .unwrap();
         assert!(!idx.is_current("notes:1", "v1").unwrap());
-        assert_eq!(idx.search("alpha", None, 10).unwrap().len(), 0);
-        assert_eq!(idx.search("beta", None, 10).unwrap().len(), 1);
+        assert_eq!(idx.search(&any(), "alpha", None, 10).unwrap().len(), 0);
+        assert_eq!(idx.search(&any(), "beta", None, 10).unwrap().len(), 1);
         assert_eq!(idx.remove_missing("notes", &[]).unwrap(), 1);
-        assert_eq!(idx.search("beta", None, 10).unwrap().len(), 0);
+        assert_eq!(idx.search(&any(), "beta", None, 10).unwrap().len(), 0);
         let _ = std::fs::remove_file(path);
     }
 }

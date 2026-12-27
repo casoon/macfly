@@ -4,6 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use macfly_core::config::ProfileConfig;
+use macfly_core::dlp::redact;
 use macfly_core::error::MacflyError;
 use macfly_core::model::{ShortcutSummary, ShortcutsListResult};
 
@@ -68,7 +69,10 @@ impl ShortcutsAdapter {
         if trimmed.is_empty() {
             Ok(format!("Kurzbefehl '{name}' ausgeführt"))
         } else {
-            Ok(format!("Kurzbefehl '{name}' ausgeführt: {trimmed}"))
+            Ok(format!(
+                "Kurzbefehl '{name}' ausgeführt: {}",
+                redact(trimmed, &profile.dlp)
+            ))
         }
     }
 }

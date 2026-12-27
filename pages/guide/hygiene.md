@@ -28,15 +28,16 @@ macfly plan approve <plan-id>
   `__pycache__`, found up to five levels deep. A folder with such a name
   without its project file is not reported.
 
-Hidden items and symlinks are skipped. A folder's age is the age of the folder
-itself, not of the newest file inside.
+Hidden items and symlinks are skipped. A folder counts as used when anything
+inside it was used, however deep.
 
 ## Where it may act
 
 `hygiene.allow_dirs` in the profile lists the folders. The default is
 `~/Downloads` and `~/Desktop`. Only items **below** an allowed folder can be
-trashed, never the folder itself, and `..` or a symlink that leads out of an
-allowed folder is refused when the plan is created and again when it runs.
+trashed, never the folder itself. `..` or a path that leads out of an allowed
+folder is refused when the plan is created and again when it runs. A symlink is
+never trashed, neither the link nor its target.
 To clean up build artifacts, allow your projects folder:
 
 ```json

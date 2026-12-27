@@ -26,7 +26,7 @@ function inboxNames(Mail) {
     const mbs = Mail.inbox.mailboxes();
     for (let i = 0; i < mbs.length; i++) {
       try {
-        map[String(mbs[i].account.name()).toLowerCase()] = String(mbs[i].name()).toLowerCase();
+        map[fold(mbs[i].account.name())] = fold(mbs[i].name());
       } catch (_) {}
     }
   } catch (_) {}
@@ -40,8 +40,8 @@ function mailboxMatches(filter, mbLower, accLower, inboxes) {
 (function () {
   const input = readInput();
   const targetLocalId = input.local_id ? String(input.local_id) : null;
-  const accountHint = input.account ? String(input.account).toLowerCase() : null;
-  const mailboxHint = input.mailbox ? String(input.mailbox).toLowerCase() : null;
+  const accountHint = input.account ? fold(input.account) : null;
+  const mailboxHint = input.mailbox ? fold(input.mailbox) : null;
 
   const id = Number(targetLocalId);
   if (!targetLocalId || !Number.isInteger(id)) {
@@ -66,13 +66,13 @@ function mailboxMatches(filter, mbLower, accLower, inboxes) {
   }
   if (!owner) return JSON.stringify({ found: false });
 
-  const ownerAcc = owner.accName.toLowerCase();
+  const ownerAcc = fold(owner.accName);
   if (accountHint && ownerAcc !== accountHint) return JSON.stringify({ found: false });
 
   let hit = null;
   if (
     !mailboxHint ||
-    mailboxMatches(mailboxHint, owner.mbName.toLowerCase(), ownerAcc, inboxes)
+    mailboxMatches(mailboxHint, fold(owner.mbName), ownerAcc, inboxes)
   ) {
     hit = owner;
   } else {
@@ -86,7 +86,7 @@ function mailboxMatches(filter, mbLower, accLower, inboxes) {
     } catch (_) {}
     for (let j = 0; j < mbNames.length && !hit; j++) {
       const mbName = String(mbNames[j]);
-      if (!mailboxMatches(mailboxHint, mbName.toLowerCase(), ownerAcc, inboxes)) continue;
+      if (!mailboxMatches(mailboxHint, fold(mbName), ownerAcc, inboxes)) continue;
       const mb = acc.mailboxes[j];
       let ids = [];
       try {

@@ -5,32 +5,65 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Fixed
-
-- **Mail:** `mail rules` finds target folders whose name has umlauts. Mail stores `Verträge` decomposed (a + U+0308), a rule usually has the composed `ä`; names are now compared in the same Unicode form and the move uses the name Mail knows. Before, such rules reported "target folder missing" and skipped.
-- **Calendar:** `calendar conflicts` finds overlaps again; `calendar events` returns end, all-day flag and location, which were always empty.
-- **Calendar:** `calendar events` includes the occurrences of recurring events, not only the first one.
-- **Reminders:** `reminders_create` stops with an error if the list does not exist, instead of using the default list.
-
-### Changed
-
-- **Releases:** releases are built by dist; the archives keep their names, but `macfly` now sits in a folder `macfly-<target>/` together with README, licences and changelog, and the combined checksum file is `sha256.sum` instead of `SHA256SUMS`. `install.sh` hands over to the release installer and still honours `MACFLY_VERSION` and `INSTALL_DIR`.
-- **Calendar, Reminders:** times in the output (`start_at`, `end_at`, `due_at`) are local with UTC offset, e.g. `2026-12-03T14:00:00+01:00`, instead of UTC.
-- **Pages:** the project site uses the current shared theme (0.30.4).
-- **Pages:** the footer links the matching CASOON service page.
-- **CLI:** the release binary is about 14 % smaller (thin LTO, one codegen unit).
-- **CLI:** runemark 1.0 (was 0.12).
-- **CLI:** `mail rules check/plan/run` and `plan apply` show steps (read mailboxes and check rules, move mails) with a spinner and the result per step instead of a progress bar; pauses of a busy Mac appear as notices, in a pipe or log each step is two lines plus block lines.
+## [0.15.0] - 2026-12-27
 
 ### Added
 
-- **Install:** every release ships a shell installer (`macfly-installer.sh`) that verifies the SHA-256 checksum and installs into `~/.local/bin`. Details: [Getting Started](https://casoon.github.io/macfly/docs/guide/getting-started/).
-- **Releases:** a CycloneDX SBOM (`macfly.cdx.xml`), binaries built with `cargo auditable`, and signed build provenance for every release file including the installer.
 - **Calendar:** `calendar_create_event` and `calendar add` support alerts, all-day events, recurrence and URL; the plan warns if the same event already exists. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#reminders-and-calendar).
 - **Calendar:** `calendar_update_event` and `calendar_delete_event` change or remove events without attendees; deleting always needs approval.
 - **Calendar:** `calendar list` (MCP: `calendar_list`) shows the calendars, which ones are writable, and the default target.
-- **Reminders:** `reminders_create` sets a due date with notification, a separate notification time (`remind_at`, needs access to Reminders in the privacy settings), priority and flag. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#reminders-and-calendar).
+- **Install:** every release ships a shell installer (`macfly-installer.sh`) that verifies the SHA-256 checksum and installs into `~/.local/bin`. Details: [Getting Started](https://casoon.github.io/macfly/docs/guide/getting-started/).
 - **Plugin:** a Claude Code plugin brings the MCP server, the MacFly skill and the commands `/macfly:mail-triage`, `/macfly:daily-brief` and `/macfly:notes-cleanup`. Install with `/plugin marketplace add casoon/macfly`. A test keeps the bundled skill and version in step with the binary. Details: [MCP & agents](https://casoon.github.io/macfly/docs/guide/mcp-and-agents/).
+- **Releases:** a CycloneDX SBOM (`macfly.cdx.xml`), binaries built with `cargo auditable`, and signed build provenance for every release file including the installer.
+- **Reminders:** `reminders_create` sets a due date with notification, a separate notification time (`remind_at`, needs access to Reminders in the privacy settings), priority and flag. Details: [Plans & workflows](https://casoon.github.io/macfly/docs/guide/plans-and-workflows/#reminders-and-calendar).
+
+### Changed
+
+- **Broker:** `--output` and `--csv` accept only new files and new or empty folders inside the allowed export folders; `plan apply` and `mail rules run` may take 4 hours instead of 10 minutes. Details: [Broker](https://casoon.github.io/macfly/docs/guide/broker/).
+- **Calendar, Reminders:** times in the output (`start_at`, `end_at`, `due_at`) are local with UTC offset, e.g. `2026-12-03T14:00:00+01:00`, instead of UTC.
+- **CLI:** the release binary is about 14 % smaller (thin LTO, one codegen unit).
+- **CLI:** runemark 1.0 (was 0.12).
+- **CLI:** `mail rules check/plan/run` and `plan apply` show steps (read mailboxes and check rules, move mails) with a spinner and the result per step instead of a progress bar; pauses of a busy Mac appear as notices, in a pipe or log each step is two lines plus block lines.
+- **Index:** every profile has its own search index; run `macfly index update` once after the upgrade.
+- **Mail:** changing `mail.protect_senders` or `mail.protect_subjects` ends the trust of a rule set; if you use them, confirm once more with `macfly mail rules trust`.
+- **Mail:** the JSON of `mail rules run` carries the counts in `run_summary`; `summary` stays the text of the plan.
+- **Notes:** `notes_append` refuses notes with attachments or images, because appending rewrites the whole text.
+- **Pages:** the project site uses the current shared theme (0.30.4).
+- **Pages:** the footer links the matching CASOON service page.
+- **Plans:** unknown fields and impossible dates are errors instead of being ignored or shifted, e.g. `due_date` instead of `due`, or 30 February.
+- **Releases:** releases are built by dist; the archives keep their names, but `macfly` now sits in a folder `macfly-<target>/` together with README, licences and changelog, and the combined checksum file is `sha256.sum` instead of `SHA256SUMS`. `install.sh` hands over to the release installer and still honours `MACFLY_VERSION` and `INSTALL_DIR`.
+- **Contributors:** `Cargo.lock` is part of the repository, so releases build with fixed dependency versions.
+
+### Fixed
+
+- **Calendar:** `calendar conflicts` finds overlaps again; `calendar events` returns end, all-day flag and location, which were always empty.
+- **Calendar:** `calendar events` includes the occurrences of recurring events, not only the first one.
+- **Calendar:** `calendar events` includes events that began in the last 31 days and are still running, ends at midnight of the last day, and stays correct across daylight saving changes.
+- **CLI:** `context meeting-prep` no longer picks an event that is already over.
+- **CLI:** `report daily-brief` and `report weekly-review` refuse `.md` instead of writing Typst into it; senders such as `Name <a@b.example>` no longer break PDF reports.
+- **CLI:** `schedule install` passes `--config` on to the scheduled run and reports when macOS does not accept the schedule.
+- **Contacts:** `contacts audit` finds duplicate names that differ only in upper and lower case.
+- **Hygiene:** a folder counts as used when anything inside it was used; a symlink is refused instead of moving its target to the Trash.
+- **Import:** CSV with semicolons or tabs and with stray quotes, Markdown with Windows line endings, and HTML entities are read correctly; a checklist from `reminders export` keeps lists and due dates.
+- **Mail:** a batch that stops halfway can be continued with `plan apply --resume` and taken back with `mail rules undo`; before, it counted as failed although mails had moved.
+- **Mail:** `mail_create_draft` uses the address of the given `account`; `mail list` no longer skips further accounts once the first one fills the limit, and unreadable mailboxes are named in `unreadable_mailboxes`.
+- **Mail:** a mail that cannot be moved no longer stops the rest of a batch.
+- **Mail:** `mail rules` skips and names a mailbox that Mail cannot read, instead of stopping the whole run.
+- **Mail:** `mail rules` finds target folders whose name has umlauts. Mail stores `Verträge` decomposed (a + U+0308), a rule usually has the composed `ä`; names are now compared in the same Unicode form and the move uses the name Mail knows. Before, such rules reported "target folder missing" and skipped.
+- **Music:** `music_playlist_add` creates no empty playlist when no track is found, and skips tracks the playlist already has.
+- **Plans:** a lock left behind by a stopped run no longer blocks the plan.
+- **Reminders:** all-day reminders due today are no longer listed as overdue; unreadable lists are named in `unreadable_lists`.
+- **Reminders:** `reminders_create` stops with an error if the list does not exist, instead of using the default list.
+
+### Security
+
+- **Broker:** clients can no longer overwrite files with `--output` or write into hidden folders, and cannot read unredacted notes with `--raw-html`.
+- **Dependencies:** `serde_json` 1.0.157 (was 1.0.154) fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+- **DLP:** card numbers next to other digits (such as an expiry date), PGP keys and cut-off private keys are redacted; note titles, mail subjects and Shortcut output are redacted too.
+- **Index:** a search returns only what the current profile may read.
+- **Notes:** `deny_folders` covers subfolders at every level, applies the default protection when a profile has no `notes` block, and is checked against the real folder of a note before any change.
+- **Plans:** `--resume` no longer runs a plan whose approval expired before it started; the approval preview shows mail subjects and every new reminder, and line breaks in names cannot fake further steps.
+- **Scopes:** denied folders and mailboxes match regardless of Unicode form (`Verträge`), and exports cannot reach `~/Library` through another spelling or a symlink.
 
 ## [0.14.0] - 2026-12-05
 

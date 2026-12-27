@@ -31,7 +31,12 @@ them need you depends on the profile's [security preset](#security-presets).
    `~/.local/share/macfly/journal.jsonl` (`macfly history`). If a multi-step plan
    stops mid-way, it is marked `partially_applied` and can be continued cleanly
    with `macfly plan apply <plan-id> --resume` (note: Apple app mutations are
-   resumable, not full atomic rollbacks).
+   resumable, not full atomic rollbacks). Mail batches record their progress block
+   by block, so a batch that stopped halfway continues with the remaining mails.
+   An approval that expired before the plan started cannot be resumed.
+
+Unknown fields in a plan are an error, so a typo such as `due_date` instead of `due` is
+reported instead of ignored. Dates that do not exist are refused as well.
 
 ## Security Presets
 
@@ -47,7 +52,9 @@ Each profile has a `preset` that decides which plans run without asking you.
 
 In every preset, scope rules (`deny_folders`, `deny_mailboxes`, allowlists) and
 DLP redaction apply, mails are only ever saved as drafts, and every applied plan
-is journaled. `--no-redact` only works in an interactive terminal.
+is journaled. A denied folder or mailbox includes everything below it, and Apple Notes
+is asked for the note's real folder before anything is changed. `--no-redact` and
+`--raw-html` only work in an interactive terminal.
 
 ```json
 {
@@ -285,8 +292,8 @@ time. They never move anything themselves: `mail rules check` only counts, and
   `mail rules check/plan/run` and `plan apply` show progress on stderr (a bar on a
   terminal, plain lines otherwise and with `--format json`/`agent`). If a block fails or
   macfly gives up while moving, it reports how many mails were already moved; they stay
-  moved. Run `mail rules run` again instead of `plan apply --resume`: it rescans, the moved
-  mails are no longer in the source mailbox, and only the rest is planned. See
+  moved. Continue with `plan apply <plan-id> --resume`, or run `mail rules run` again to
+  scan afresh and plan only the rest. See
   [Large mailboxes](/macfly/docs/guide/cleaning-up-mail/#large-mailboxes-tens-of-thousands-of-mails).
 - `macfly schedule install --name mail-triage --task mail-triage` runs `macfly mail rules
   run` every day (default 07:30) and needs the Mac to be on at that time. Without trust
@@ -313,9 +320,9 @@ move plans, so the daily job needs no further approval:
 - Changing any rule (senders, exclusions, target, age) invalidates the trust until you
   confirm the new rule set. `macfly mail rules check` shows whether trust is active, and
   `macfly mail rules trust --revoke` withdraws it.
-- `mail.protect_senders` and `mail.protect_subjects` are not part of the trust hash, by
-  design: they can only make a rule move fewer mails, so changing them never widens what a
-  trusted run may do and does not invalidate the trust.
+- `mail.protect_senders` and `mail.protect_subjects` are part of the trusted rule set:
+  removing a protected sender would let a rule move more mails, so any change to these
+  lists ends the trust too.
 - Every applied plan is written to the audit journal with `trusted:mail-rules` as the
   approver.
 - Confirmation: with `approval` set to `touch_id` (or `system`) in the profile, `trust`

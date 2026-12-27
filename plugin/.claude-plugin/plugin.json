@@ -1,7 +1,7 @@
 {
   "name": "macfly",
   "description": "MacFly for Claude Code: MCP server, skill and ready-made workflows for Apple Notes, Mail, Contacts, Calendar, Reminders, Safari, Photos, Music and Shortcuts. Every change is a plan you approve yourself.",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "author": {
     "name": "CASOON",
     "url": "https://github.com/casoon"

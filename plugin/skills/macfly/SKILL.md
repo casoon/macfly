@@ -141,7 +141,7 @@ Example: `{"action":"notes_create_folder","account":null,"name":"Archive 2026"}`
 
 ### `notes_append` — Notes (risk: medium)
 Append text to an existing note.
-Get `note_id` and `revision` from `notes_read`. Pass the hash as `expected_revision` so the plan fails instead of overwriting a note that changed meanwhile.
+Get `note_id` and `revision` from `notes_read`. Pass the hash as `expected_revision` so the plan fails instead of overwriting a note that changed meanwhile. Refused for notes with attachments or images.
 Fields:
 - `note_id` (string, required): ID from notes_list / notes_read
 - `expected_revision` (string, optional): `revision` from notes_read

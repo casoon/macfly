@@ -53,8 +53,14 @@ turns it off.
 - **Never:** `plan approve` (approval stays with you in a terminal), `config`,
   `skill`, `schedule`, `mcp`, `agent` and `broker` itself.
 - **Fixed by the broker:** profile and config come from how you started it.
-  A client that passes `--profile`, `--config`, `--no-redact` or `--broker` is
-  refused, so an agent cannot pick a more permissive profile.
+  A client that passes `--profile`, `--config`, `--no-redact`, `--raw-html` or
+  `--broker` is refused, so an agent cannot pick a more permissive profile.
+- **Files:** `--output` and `--csv` need an absolute path (or `~/…`) that
+  `export.allow_dirs` permits, by default your home folder without `~/Library`.
+  Only new files and new or empty folders are accepted, and nothing hidden
+  (`~/.zshenv`).
+- **Time:** a command may run for 10 minutes, `plan apply` and `mail rules run`
+  for 4 hours.
 
 Every command runs as a normal `macfly` process under the broker, so scopes,
 DLP redaction, plan hashes and the journal behave exactly as without it.

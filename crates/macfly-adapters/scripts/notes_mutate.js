@@ -17,54 +17,34 @@ function escapeHtml(text) {
 function findAccount(Notes, accountName) {
   const accounts = Notes.accounts();
   if (!accountName) return accounts[0];
-  const needle = String(accountName).toLowerCase();
   for (let i = 0; i < accounts.length; i++) {
-    if (String(accounts[i].name()).toLowerCase() === needle) return accounts[i];
+    if (fold(accounts[i].name()) === fold(accountName)) return accounts[i];
   }
   throw new Error("Notes-Account nicht gefunden: " + accountName);
 }
 
-function buildFolderIndex(acc) {
-  const folders = acc.folders();
-  const meta = {};
-  const byId = {};
-  for (let j = 0; j < folders.length; j++) {
-    const f = folders[j];
-    const id = String(f.id());
-    const name = String(f.name());
-    let parentId = null;
-    try {
-      const c = f.container();
-      if (c && c.id) parentId = String(c.id());
-    } catch (_) {}
-    meta[id] = { id, name, parentId };
-    byId[id] = f;
-  }
-  const byPath = {};
-  const byName = {};
-  for (const id of Object.keys(meta)) {
-    const parts = [];
-    const seen = new Set();
-    let cur = meta[id];
-    while (cur && !seen.has(cur.id)) {
-      seen.add(cur.id);
-      parts.unshift(cur.name);
-      cur = cur.parentId && meta[cur.parentId] ? meta[cur.parentId] : null;
-    }
-    const path = parts.join("/");
-    byPath[path.toLowerCase()] = byId[id];
-    const lowerName = meta[id].name.toLowerCase();
-    if (!byName[lowerName]) byName[lowerName] = byId[id];
-  }
-  return { byId, byPath, byName };
+// Sucht nach Pfad, sonst nach Name, und prüft den gefundenen Ordner gegen das Profil.
+function findFolder(acc, spec, scope) {
+  const idx = buildFolderIndex(acc);
+  const id = idx.byPath[fold(spec)] || idx.byName[fold(spec)];
+  if (!id) throw new Error("Ordner nicht gefunden: " + spec);
+  requireAllowed(scope, String(acc.name()), idx.pathById[id]);
+  return { folder: idx.byId[id], path: idx.pathById[id] };
 }
 
-function findFolder(acc, spec) {
-  const idx = buildFolderIndex(acc);
-  const needle = String(spec).toLowerCase();
-  if (idx.byPath[needle]) return idx.byPath[needle];
-  if (idx.byName[needle]) return idx.byName[needle];
-  throw new Error("Ordner nicht gefunden: " + spec);
+// Übergeordneter Ordner: gesperrt darf er nicht sein, in `allow_folders` stehen muss er nicht.
+function findParent(acc, spec, scope) {
+  return findFolder(acc, spec, { allow_accounts: scope.allow_accounts, deny_folders: scope.deny_folders });
+}
+
+// Der Plan nennt den Ordner beim Namen, geschrieben wird über die ID: Beides muss zusammenpassen.
+function requireSameFolder(path, named) {
+  const leaf = path.split("/").pop();
+  if (fold(named) !== fold(path) && fold(named) !== fold(leaf)) {
+    throw new Error(
+      "Ordner-ID gehört zu '" + path + "', im Plan steht '" + named + "' — nichts geändert"
+    );
+  }
 }
 
 function findFolderById(Notes, folderId) {
@@ -95,14 +75,13 @@ function findNoteById(Notes, noteId) {
   throw new Error("Notiz nicht gefunden: " + noteId);
 }
 
-(function () {
-  const input = readInput();
-  const Notes = Application("Notes");
+function main(input, Notes) {
   const action = String(input.action || "");
+  const scope = input.scope;
 
   if (action === "notes_create") {
     const acc = findAccount(Notes, input.account);
-    const folder = findFolder(acc, input.folder);
+    const folder = findFolder(acc, input.folder, scope).folder;
     const html = "<h1>" + escapeHtml(input.title) + "</h1><div>" + escapeHtml(input.body) + "</div>";
     const note = Notes.Note({ body: html });
     folder.notes.push(note);
@@ -114,6 +93,14 @@ function findNoteById(Notes, noteId) {
 
   if (action === "notes_append") {
     const found = findNoteById(Notes, input.note_id);
+    requireAllowed(scope, String(found.account.name()), pathOf(found.account, found.folder));
+    if (scope.skip_password_protected && found.note.passwordProtected()) {
+      throw scopeError("Passwortgeschützte Notiz ist laut Profil gesperrt");
+    }
+    // Anhängen heißt hier: den ganzen Text neu setzen. Anhänge stehen nicht im Text und gingen verloren.
+    if (found.note.attachments.length > 0) {
+      throw new Error("Notiz hat Anhänge, sie gingen beim Ergänzen verloren — nichts geändert");
+    }
     const existing = String(found.note.body() || "");
     found.note.body = existing + "<div><br></div><div>" + escapeHtml(input.text) + "</div>";
     return JSON.stringify({
@@ -124,10 +111,11 @@ function findNoteById(Notes, noteId) {
 
   if (action === "notes_move") {
     const found = findNoteById(Notes, input.note_id);
+    requireAllowed(scope, String(found.account.name()), pathOf(found.account, found.folder));
     const destAcc = input.destination_account
       ? findAccount(Notes, input.destination_account)
       : found.account;
-    const destFolder = findFolder(destAcc, input.destination_folder);
+    const destFolder = findFolder(destAcc, input.destination_folder, scope).folder;
     Notes.move(found.note, { to: destFolder });
     return JSON.stringify({
       ok: true,
@@ -137,10 +125,13 @@ function findNoteById(Notes, noteId) {
 
   if (action === "notes_move_folder_contents") {
     const src = findFolderById(Notes, input.source_folder_id);
+    const srcPath = pathOf(src.account, src.folder);
+    requireAllowed(scope, String(src.account.name()), srcPath);
+    requireSameFolder(srcPath, input.source_folder_path);
     const destAcc = input.destination_account
       ? findAccount(Notes, input.destination_account)
       : src.account;
-    const destFolder = findFolder(destAcc, input.destination_folder_path);
+    const destFolder = findFolder(destAcc, input.destination_folder_path, scope).folder;
 
     if (String(src.folder.id()) === String(destFolder.id())) {
       return JSON.stringify({
@@ -179,20 +170,18 @@ function findNoteById(Notes, noteId) {
 
   if (action === "notes_create_folder") {
     const acc = findAccount(Notes, input.account);
-    const idx = buildFolderIndex(acc);
-    const fullPath = input.parent_folder
-      ? String(input.parent_folder) + "/" + String(input.name)
-      : String(input.name);
-    if (idx.byPath[fullPath.toLowerCase()]) {
+    const parent = input.parent_folder ? findParent(acc, input.parent_folder, scope) : null;
+    const fullPath = parent ? parent.path + "/" + String(input.name) : String(input.name);
+    requireAllowed(scope, String(acc.name()), fullPath);
+    if (buildFolderIndex(acc).byPath[fold(fullPath)]) {
       return JSON.stringify({
         ok: true,
         detail: "Ordner '" + fullPath + "' existiert bereits",
       });
     }
     const newFolder = Notes.Folder({ name: String(input.name) });
-    if (input.parent_folder) {
-      const parent = findFolder(acc, input.parent_folder);
-      parent.folders.push(newFolder);
+    if (parent) {
+      parent.folder.folders.push(newFolder);
     } else {
       acc.folders.push(newFolder);
     }
@@ -206,6 +195,9 @@ function findNoteById(Notes, noteId) {
     const found = findFolderById(Notes, input.folder_id);
     const f = found.folder;
     const targetId = String(f.id());
+    const path = pathOf(found.account, f);
+    requireAllowed(scope, String(found.account.name()), path);
+    requireSameFolder(path, input.folder_name);
     if (f.notes.length > 0) {
       throw new Error(
         "Ordner '" + f.name() + "' ist nicht leer (" + f.notes.length + " Notizen) — Abbruch!"
@@ -218,7 +210,11 @@ function findNoteById(Notes, noteId) {
       try {
         const c = allFolders[j].container();
         if (c && c.id && String(c.id()) === targetId) activeChildren++;
-      } catch (_) {}
+      } catch (_) {
+        throw new Error(
+          "Ort des Ordners '" + allFolders[j].name() + "' ist nicht bestimmbar, er könnte in '" + f.name() + "' liegen — Abbruch!"
+        );
+      }
     }
     if (activeChildren > 0) {
       throw new Error(
@@ -233,4 +229,13 @@ function findNoteById(Notes, noteId) {
   }
 
   throw new Error("Unbekannte Notes-Aktion: " + action);
-})();
+}
+
+function run() {
+  try {
+    return main(readInput(), Application("Notes"));
+  } catch (e) {
+    if (!e.scopeDenied) throw e;
+    return JSON.stringify({ ok: false, denied: true, detail: e.message });
+  }
+}

@@ -100,7 +100,7 @@ formats** out of the box — with zero external runtime dependencies:
 | **HTML** | `.html`, `.htm` | `<title>` or `<h1>` + automatic HTML-to-clean-text conversion | Evernote, Google Keep, Confluence, web clips |
 | **JSON** | `.json` | Single object, `[...]` array, or `{"notes": [...]}` / `{"tasks": [...]}` (auto-maps `title`/`name`/`subject`/`task` & `body`/`content`/`text`/`notes`) | Custom exports, API dumps |
 | **JSON Lines** | `.jsonl` | One JSON note or task object per line | Batch pipelines, LLM outputs |
-| **CSV (RFC 4180)** | `.csv` | Header detection (`title`/`name`/`task`, `body`/`content`/`notes`/`description`, `folder`/`list`/`project`), including multiline quoted fields | Notion databases, Airtable, Trello, Todoist, Excel/Numbers |
+| **CSV (RFC 4180)** | `.csv` | Header detection (`title`/`name`/`task`, `body`/`content`/`notes`/`description`, `folder`/`list`/`project`), including multiline quoted fields; comma, semicolon or tab as separator | Notion databases, Airtable, Trello, Todoist, Excel/Numbers |
 
 ### Example: Migrate a folder of Markdown/HTML/CSV files into Apple Notes
 
@@ -126,6 +126,8 @@ macfly plan approve <plan-id>
 macfly reminders import --input ./todoist-export.csv --list "Work"
 macfly reminders import --input ./roadmap-checklist.md --list "Projects"
 ```
+
+A checklist written by `macfly reminders export` keeps its lists and due dates.
 
 ### Example: Export photos from Apple Photos
 
