@@ -189,6 +189,30 @@ pub fn build_person_context(
     }
 }
 
+/// Der nächste noch nicht beendete Termin, passend zu `query`. Ohne Suche haben Termine mit Uhrzeit
+/// Vorrang vor ganztägigen wie Urlaub.
+fn next_event(events: Vec<CalendarEvent>, query: Option<&str>, now: i64) -> Option<CalendarEvent> {
+    let ends = |ev: &CalendarEvent| {
+        ev.end_at
+            .as_deref()
+            .or(ev.start_at.as_deref())
+            .and_then(crate::mail::iso_epoch)
+    };
+    let mut open: Vec<_> = events
+        .into_iter()
+        .filter(|ev| ends(ev).is_none_or(|end| end > now))
+        .collect();
+    let at = match query {
+        Some(q) => {
+            let needle = q.to_lowercase();
+            open.iter()
+                .position(|ev| ev.title.to_lowercase().contains(&needle))?
+        }
+        None => open.iter().position(|ev| !ev.all_day).unwrap_or(0),
+    };
+    (at < open.len()).then(|| open.remove(at))
+}
+
 pub fn build_meeting_prep(
     profile_name: &str,
     profile: &ProfileConfig,
@@ -206,14 +230,7 @@ pub fn build_meeting_prep(
         }
     };
 
-    let target_event = if let Some(q) = query {
-        let needle = q.to_lowercase();
-        events
-            .into_iter()
-            .find(|ev| ev.title.to_lowercase().contains(&needle))
-    } else {
-        events.into_iter().next()
-    };
+    let target_event = next_event(events, query, now_unix() as i64);
 
     let search_term = query
         .map(String::from)
@@ -317,5 +334,56 @@ pub fn build_weekly_review(
         upcoming_events,
         open_safari_tabs,
         warnings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meeting_prep_skips_finished_events() {
+        let event = |title: &str, start: &str, end: &str, all_day: bool| CalendarEvent {
+            calendar: "A".to_string(),
+            title: title.to_string(),
+            start_at: Some(start.to_string()),
+            end_at: Some(end.to_string()),
+            all_day,
+            location: None,
+            uid: title.to_string(),
+            recurring: false,
+        };
+        let events = vec![
+            event(
+                "Urlaub",
+                "2026-12-01T00:00:00Z",
+                "2026-12-09T00:00:00Z",
+                true,
+            ),
+            event(
+                "Jour fixe",
+                "2026-12-03T08:00:00Z",
+                "2026-12-03T09:00:00Z",
+                false,
+            ),
+            event(
+                "Kunde",
+                "2026-12-03T11:00:00Z",
+                "2026-12-03T12:00:00Z",
+                false,
+            ),
+            event(
+                "Jour fixe 2",
+                "2026-12-04T08:00:00Z",
+                "2026-12-04T09:00:00Z",
+                false,
+            ),
+        ];
+        let now = crate::mail::iso_epoch("2026-12-03T10:00:00Z").unwrap();
+        let pick = |q: Option<&str>| next_event(events.clone(), q, now).map(|e| e.title);
+        assert_eq!(pick(None).as_deref(), Some("Kunde"));
+        assert_eq!(pick(Some("jour")).as_deref(), Some("Jour fixe 2"));
+        assert_eq!(pick(Some("urlaub")).as_deref(), Some("Urlaub"));
+        assert_eq!(pick(Some("fehlt")), None);
     }
 }

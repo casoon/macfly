@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::MacflyError;
+use crate::names::{fold, is_within, same_name};
 use crate::plan_text::Lang;
 
 /// Single Point of Truth: `~/.config/macfly/config.json` (oder `$MACFLY_CONFIG`).
@@ -81,7 +82,7 @@ pub enum ApprovalMethod {
     System,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileConfig {
     #[serde(default)]
     pub preset: Preset,
@@ -193,11 +194,11 @@ pub struct ShortcutsScopeConfig {
 
 impl ShortcutsScopeConfig {
     pub fn is_allowed(&self, name: &str) -> bool {
-        self.allow.iter().any(|a| a.eq_ignore_ascii_case(name))
+        self.allow.iter().any(|a| same_name(a, name))
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotesScopeConfig {
     /// Wenn nicht leer, sind nur diese Accounts erlaubt.
     #[serde(default)]
@@ -205,12 +206,25 @@ pub struct NotesScopeConfig {
     /// Wenn nicht leer, sind nur diese Ordnernamen erlaubt.
     #[serde(default)]
     pub allow_folders: Vec<String>,
-    /// Ordner, die niemals gelesen/ausgegeben werden (z. B. "Passwörter", "Privat").
+    /// Ordner, die niemals gelesen/ausgegeben werden (z. B. "Passwörter", "Privat"),
+    /// samt Unterordnern und auf jeder Ebene.
     #[serde(default = "default_deny_folders")]
     pub deny_folders: Vec<String>,
     /// Passwortgeschützte Apple-Notizen standardmäßig überspringen.
     #[serde(default = "default_true")]
     pub skip_password_protected: bool,
+}
+
+// Von Hand: Ein Profil ohne `notes`-Block bekommt denselben Schutz wie eines mit leerem Block.
+impl Default for NotesScopeConfig {
+    fn default() -> Self {
+        Self {
+            allow_accounts: Vec::new(),
+            allow_folders: Vec::new(),
+            deny_folders: default_deny_folders(),
+            skip_password_protected: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -341,26 +355,6 @@ impl Default for DlpConfig {
     }
 }
 
-impl Default for ProfileConfig {
-    fn default() -> Self {
-        Self {
-            preset: Preset::default(),
-            approval: ApprovalMethod::default(),
-            notes: NotesScopeConfig {
-                allow_accounts: Vec::new(),
-                allow_folders: Vec::new(),
-                deny_folders: default_deny_folders(),
-                skip_password_protected: true,
-            },
-            mail: MailScopeConfig::default(),
-            shortcuts: ShortcutsScopeConfig::default(),
-            dlp: DlpConfig::default(),
-            export: ExportScopeConfig::default(),
-            hygiene: HygieneScopeConfig::default(),
-        }
-    }
-}
-
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -445,25 +439,21 @@ impl NotesScopeConfig {
         if self.allow_accounts.is_empty() {
             return true;
         }
-        self.allow_accounts
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(account))
+        self.allow_accounts.iter().any(|a| same_name(a, account))
     }
 
+    /// `folder` ist ein Ordnername oder ein ganzer Pfad (`Arbeit/Privat`). Eine Sperre gilt auf
+    /// jeder Ebene; `allow_folders` trifft den Ordner selbst, per Name oder per Pfad.
     pub fn is_folder_allowed(&self, folder: &str) -> bool {
-        if self
-            .deny_folders
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(folder))
-        {
+        if self.deny_folders.iter().any(|d| is_within(folder, d)) {
             return false;
         }
-        if self.allow_folders.is_empty() {
-            return true;
-        }
-        self.allow_folders
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(folder))
+        let leaf = folder.rsplit('/').next().unwrap_or(folder);
+        self.allow_folders.is_empty()
+            || self
+                .allow_folders
+                .iter()
+                .any(|a| same_name(a, folder) || same_name(a, leaf))
     }
 }
 
@@ -472,24 +462,46 @@ impl MailScopeConfig {
         if self.allow_accounts.is_empty() {
             return true;
         }
-        self.allow_accounts
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(account))
+        self.allow_accounts.iter().any(|a| same_name(a, account))
     }
 
     pub fn is_mailbox_allowed(&self, mailbox: &str) -> bool {
-        !self
-            .deny_mailboxes
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(mailbox))
+        !self.deny_mailboxes.iter().any(|d| is_within(mailbox, d))
     }
 }
 
 impl ExportScopeConfig {
-    /// Prüft einen Zielordner rein lexikalisch (`~` wird aufgelöst, `..` ist verboten).
+    /// Prüft einen Zielordner (`~` wird aufgelöst, `..` ist verboten), erst so, wie er dasteht,
+    /// dann den Ort, auf den er über Symlinks wirklich zeigt.
     pub fn check_destination(&self, destination: &str) -> Result<PathBuf, MacflyError> {
-        let home = dirs::home_dir();
-        self.check_destination_in(destination, home.as_deref())
+        self.check_real_destination(destination, dirs::home_dir().as_deref())
+    }
+
+    fn check_real_destination(
+        &self,
+        destination: &str,
+        home: Option<&Path>,
+    ) -> Result<PathBuf, MacflyError> {
+        let path = self.check_destination_in(destination, home)?;
+        let real_scope = Self {
+            allow_dirs: self
+                .allow_dirs
+                .iter()
+                .map(|a| {
+                    let base = match (a.strip_prefix("~/"), home) {
+                        (Some(rest), Some(h)) => h.join(rest),
+                        _ => PathBuf::from(a),
+                    };
+                    resolve_links(&base).display().to_string()
+                })
+                .collect(),
+        };
+        let real = resolve_links(&path);
+        real_scope.check_destination_in(
+            &real.display().to_string(),
+            home.map(resolve_links).as_deref(),
+        )?;
+        Ok(path)
     }
 
     fn check_destination_in(
@@ -539,11 +551,30 @@ impl ExportScopeConfig {
                 "Zielordner '{raw}' liegt außerhalb des Home-Ordners (erlaube ihn in `export.allow_dirs`)"
             ));
         }
-        if path.starts_with(home.join("Library")) {
+        // Das Dateisystem unterscheidet meist keine Groß-/Kleinschreibung: `~/library` ist `~/Library`.
+        let in_library = path
+            .strip_prefix(home)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .is_some_and(|c| fold(&c.as_os_str().to_string_lossy()) == "library");
+        if in_library {
             return deny(format!("Zielordner '{raw}' liegt in ~/Library"));
         }
         Ok(path)
     }
+}
+
+/// Löst Symlinks auf, soweit der Pfad schon existiert; der Rest bleibt, wie er ist.
+pub fn resolve_links(path: &Path) -> PathBuf {
+    for base in path.ancestors() {
+        if let Ok(real) = fs::canonicalize(base) {
+            return match path.strip_prefix(base) {
+                Ok(rest) if !rest.as_os_str().is_empty() => real.join(rest),
+                _ => real,
+            };
+        }
+    }
+    path.to_path_buf()
 }
 
 pub fn data_dir() -> PathBuf {
@@ -638,6 +669,31 @@ mod export_scope_tests {
     }
 
     #[test]
+    fn library_is_blocked_in_any_case_and_behind_symlinks() {
+        let scope = ExportScopeConfig::default();
+        assert!(
+            scope
+                .check_destination_in("~/library/x", Some(&home()))
+                .is_err()
+        );
+        let h = std::env::temp_dir().join(format!("macfly-home-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        fs::create_dir_all(h.join("Library/Mail")).unwrap();
+        fs::create_dir_all(h.join("Pictures")).unwrap();
+        std::os::unix::fs::symlink(h.join("Library/Mail"), h.join("Link")).unwrap();
+        let check =
+            |scope: &ExportScopeConfig, p: &str| scope.check_real_destination(p, Some(&h)).is_ok();
+        assert!(check(&scope, "~/Pictures/new/x"));
+        assert!(!check(&scope, "~/Link/x"));
+        let allow = ExportScopeConfig {
+            allow_dirs: vec!["~/Link".to_string()],
+        };
+        assert!(check(&allow, "~/Link/x"));
+        assert!(!check(&allow, "~/Pictures/x"));
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    #[test]
     fn rejects_relative_and_parent_paths() {
         let scope = ExportScopeConfig::default();
         let h = home();
@@ -701,5 +757,50 @@ mod mail_pacing_tests {
         assert!(scope.pacing.enabled);
         assert_eq!(scope.pacing.max_wait_secs, 1800);
         assert_eq!(scope.pacing.pause_between_blocks_secs, 2);
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_without_notes_block_keeps_the_default_protection() {
+        for raw in [r#"{"preset":"balanced"}"#, r#"{"notes":{}}"#] {
+            let p: ProfileConfig = serde_json::from_str(raw).unwrap();
+            assert!(!p.notes.is_folder_allowed("Passwörter"), "{raw}");
+            assert!(p.notes.skip_password_protected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn denied_folders_cover_subfolders_and_decomposed_names() {
+        let notes = NotesScopeConfig {
+            deny_folders: vec!["Privat".to_string(), "Verträge".to_string()],
+            ..Default::default()
+        };
+        assert!(!notes.is_folder_allowed("Arbeit/Privat"));
+        assert!(!notes.is_folder_allowed("privat/Alt"));
+        assert!(!notes.is_folder_allowed("Vertra\u{308}ge"));
+        assert!(notes.is_folder_allowed("Privatkunden"));
+        let mail = MailScopeConfig {
+            deny_mailboxes: vec!["Verträge".to_string()],
+            ..Default::default()
+        };
+        assert!(!mail.is_mailbox_allowed("Vertra\u{308}ge"));
+        assert!(!mail.is_mailbox_allowed("Verträge/2026"));
+        assert!(mail.is_mailbox_allowed("INBOX"));
+    }
+
+    #[test]
+    fn allowed_folders_match_by_name_or_path() {
+        let notes = NotesScopeConfig {
+            allow_folders: vec!["Projekte".to_string(), "Arbeit/Notizen".to_string()],
+            ..Default::default()
+        };
+        assert!(notes.is_folder_allowed("Kunden/Projekte"));
+        assert!(notes.is_folder_allowed("Arbeit/Notizen"));
+        assert!(!notes.is_folder_allowed("Notizen"));
+        assert!(!notes.is_folder_allowed("Projekte/Alt"));
     }
 }

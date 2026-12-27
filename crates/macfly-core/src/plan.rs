@@ -1,18 +1,25 @@
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::{EventChange, EventRemoval, NewEvent, NewReminder, is_local_iso};
-use crate::config::{Preset, ProfileConfig, data_dir};
+use crate::config::{DlpConfig, Preset, ProfileConfig, data_dir};
+use crate::dlp::redact;
 use crate::error::MacflyError;
 use crate::model::compute_sha256_hex;
-use crate::plan_text::Lang;
+use crate::plan_text::{Lang, one_line};
 
 /// Eingabeformat, mit dem ein Mensch oder KI-Agent einen Änderungsplan vorschlägt.
+///
+/// Unbekannte Felder sind überall ein Fehler: Ein Tippfehler (`due_date` statt `due`) ginge sonst
+/// still verloren, und der freigegebene Plan täte etwas anderes als gemeint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlanProposal {
     #[serde(default = "default_schema_version")]
     pub schema_version: String,
@@ -22,7 +29,7 @@ pub struct PlanProposal {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PlanOperation {
     NotesCreate {
         account: Option<String>,
@@ -196,6 +203,7 @@ pub enum PlanOperation {
 /// Verweis auf eine Mail. Der Betreff dient als Gegenprobe: Die lokale ID allein kann eine fremde
 /// Mail treffen (z. B. bei einer erfundenen oder veralteten ID), der Betreff muss zur Mail passen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MailRef {
     pub local_id: String,
     pub subject: String,
@@ -203,6 +211,7 @@ pub struct MailRef {
 
 /// Verweis auf eine Erinnerung; der Titel dient als Gegenprobe, falls sich die ID geändert hat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReminderRef {
     pub id: String,
     pub title: String,
@@ -221,6 +230,19 @@ fn require_subject(subject: &str) -> Result<(), MacflyError> {
 
 fn default_true() -> bool {
     true
+}
+
+/// Die ersten 20 Einträge als Vorschauzeilen; was fehlt, steht als Anzahl darunter.
+fn first_lines<T>(items: &[T], text: impl Fn(&T) -> String) -> Vec<String> {
+    let mut lines: Vec<String> = items
+        .iter()
+        .take(20)
+        .map(|i| format!("    → {}", text(i)))
+        .collect();
+    if items.len() > 20 {
+        lines.push(format!("    … und {} weitere", items.len() - 20));
+    }
+    lines
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +297,7 @@ impl ImageFormat {
 
 /// Umwandlung der exportierten Bildkopien mit dem macOS-Bordmittel `sips`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PhotoConvert {
     pub format: ImageFormat,
     /// Längste Kante in Pixeln (nur verkleinern).
@@ -348,15 +371,50 @@ pub struct StoredPlan {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub completed_ops: Vec<OperationRecord>,
+    /// Je Operation die IDs der Mails, die ein abgebrochener Stapel schon verschoben hat.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub moved_mails: BTreeMap<usize, Vec<String>>,
+    /// Je Operation die IDs der Mails eines Blocks, dessen Ausgang unbekannt ist (abgewürgt, Timeout).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unclear_mails: BTreeMap<usize, Vec<String>>,
 }
 
 impl StoredPlan {
-    /// Kopie für Ausgaben an Terminal, JSON oder MCP — ohne Prüfcode.
-    pub fn for_output(&self) -> Self {
-        Self {
-            approval_code: String::new(),
-            ..self.clone()
+    /// Ob schon etwas ausgeführt wurde, auch wenn der Lauf abgewürgt wurde und der Status noch
+    /// `Approved` ist.
+    pub fn has_started(&self) -> bool {
+        self.completed_ops.iter().any(|r| r.succeeded)
+            || !self.moved_mails.is_empty()
+            || !self.unclear_mails.is_empty()
+    }
+
+    /// Kopie für Ausgaben an Terminal, JSON oder MCP — ohne Prüfcode und mit geschwärzten Betreffen
+    /// (Pläne aus Mail-Regeln enthalten die echten).
+    pub fn for_output(&self, dlp: &DlpConfig) -> Self {
+        let mut out = self.clone();
+        out.approval_code = String::new();
+        for op in &mut out.operations {
+            match op {
+                PlanOperation::MailMoveBatch { messages, .. }
+                | PlanOperation::MailFlag { messages, .. }
+                | PlanOperation::MailSaveAttachments { messages, .. } => {
+                    for m in messages {
+                        m.subject = redact(&m.subject, dlp);
+                    }
+                }
+                PlanOperation::MailMarkRead {
+                    expected_subject, ..
+                }
+                | PlanOperation::MailMove {
+                    expected_subject, ..
+                } => *expected_subject = redact(expected_subject, dlp),
+                _ => {}
+            }
         }
+        for line in &mut out.preview_lines {
+            *line = redact(line, dlp);
+        }
+        out
     }
 }
 
@@ -573,12 +631,9 @@ impl PlanOperation {
             }
             Self::MailFlag { messages, .. } | Self::MailMoveBatch { messages, .. } => {
                 lines.push(format!("    Mails:       {}", messages.len()));
-                lines.extend(
-                    messages
-                        .iter()
-                        .take(20)
-                        .map(|m| format!("    → {} · {}", m.local_id, m.subject)),
-                );
+                lines.extend(first_lines(messages, |m| {
+                    format!("{} · {}", m.local_id, m.subject)
+                }));
             }
             Self::MailSaveAttachments {
                 messages,
@@ -587,12 +642,9 @@ impl PlanOperation {
                 ..
             } => {
                 lines.push(format!("    Mails:       {}", messages.len()));
-                lines.extend(
-                    messages
-                        .iter()
-                        .take(20)
-                        .map(|m| format!("    → {} · {}", m.local_id, m.subject)),
-                );
+                lines.extend(first_lines(messages, |m| {
+                    format!("{} · {}", m.local_id, m.subject)
+                }));
                 lines.push(format!("    Ziel:        {destination}"));
                 if !ext.is_empty() {
                     lines.push(format!("    Nur:         {}", ext.join(", ")));
@@ -601,12 +653,7 @@ impl PlanOperation {
             Self::RemindersComplete { reminders, .. }
             | Self::RemindersReschedule { reminders, .. }
             | Self::RemindersMove { reminders, .. } => {
-                lines.extend(
-                    reminders
-                        .iter()
-                        .take(20)
-                        .map(|r| format!("    → {}", r.title)),
-                );
+                lines.extend(first_lines(reminders, |r| r.title.clone()));
             }
             Self::CalendarCreateEvent(e) => {
                 lines.extend(e.lines(Lang::De).iter().map(|l| format!("    {l}")));
@@ -679,10 +726,14 @@ impl PlanOperation {
             }
             _ => {}
         }
-        lines
+        lines.iter().map(|l| one_line(l)).collect()
     }
 
     pub fn preview(&self) -> String {
+        one_line(&self.preview_text())
+    }
+
+    fn preview_text(&self) -> String {
         match self {
             Self::NotesCreate {
                 folder,
@@ -944,7 +995,11 @@ impl PlanOperation {
                     )));
                 }
             }
-            Self::NotesCreateFolder { account, name, .. } => {
+            Self::NotesCreateFolder {
+                account,
+                name,
+                parent_folder,
+            } => {
                 if let Some(acc) = account
                     && !profile.notes.is_account_allowed(acc)
                 {
@@ -952,9 +1007,13 @@ impl PlanOperation {
                         "Notes-Account '{acc}' im Profil '{profile_name}' nicht erlaubt"
                     )));
                 }
-                if !profile.notes.is_folder_allowed(name) {
+                let path = match parent_folder {
+                    Some(parent) => format!("{parent}/{name}"),
+                    None => name.clone(),
+                };
+                if !profile.notes.is_folder_allowed(&path) {
                     return Err(MacflyError::ScopeDenied(format!(
-                        "Ordnername '{name}' im Profil '{profile_name}' gesperrt"
+                        "Ordner '{path}' im Profil '{profile_name}' gesperrt"
                     )));
                 }
             }
@@ -965,6 +1024,7 @@ impl PlanOperation {
                     )));
                 }
             }
+            // Ordner und Konto der Notiz kennt erst das Skript; es prüft sie vor dem Schreiben.
             Self::NotesAppend { .. } => {}
             Self::MailCreateDraft { account, to, .. } => {
                 if to.is_empty() {
@@ -1270,6 +1330,8 @@ impl PlanStore {
             preview_lines,
             warnings: Vec::new(),
             completed_ops: Vec::new(),
+            moved_mails: BTreeMap::new(),
+            unclear_mails: BTreeMap::new(),
         };
 
         self.save(&plan)?;
@@ -1408,6 +1470,7 @@ impl PlanStore {
         ensure_private_dir(&self.plans_dir)?;
         let plan_path = self.plan_path(plan_id)?;
         let lock_path = plan_path.with_extension("lock");
+        remove_stale_lock(&lock_path);
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1434,6 +1497,40 @@ impl PlanStore {
         }
         Ok(self.plans_dir.join(format!("{plan_id}.json")))
     }
+}
+
+/// Räumt einen Lock weg, dessen Prozess nicht mehr läuft (z. B. nach einem Abbruch).
+fn remove_stale_lock(lock_path: &Path) {
+    let Some(pid) = lock_pid(lock_path) else {
+        return;
+    };
+    // Nur wenn `ps` läuft und den Prozess nicht findet, gilt der Lock als verwaist.
+    let gone = Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "pid="])
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.code() == Some(1) && o.stdout.is_empty());
+    if !gone {
+        return;
+    }
+    // Erst umbenennen, dann prüfen: Hat inzwischen ein anderer Prozess den Lock geholt, bekommt er ihn zurück.
+    let aside = lock_path.with_extension(format!("stale-{}", std::process::id()));
+    if fs::rename(lock_path, &aside).is_ok() {
+        if lock_pid(&aside) != Some(pid) {
+            let _ = fs::hard_link(&aside, lock_path);
+        }
+        let _ = fs::remove_file(&aside);
+    }
+}
+
+fn lock_pid(path: &Path) -> Option<u32> {
+    fs::read_to_string(path)
+        .ok()?
+        .strip_prefix("pid=")?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 pub fn verify_plan_integrity(plan: &StoredPlan) -> Result<(), MacflyError> {
@@ -1525,7 +1622,7 @@ mod tests {
                 .contains(&plan.approval_code)
         );
         assert!(
-            !serde_json::to_string(&plan.for_output())
+            !serde_json::to_string(&plan.for_output(&DlpConfig::default()))
                 .unwrap()
                 .contains("approval_code")
         );
@@ -1550,6 +1647,114 @@ mod tests {
             .replace("Archiv", "Manipuliert");
         fs::write(&path, raw).unwrap();
         assert!(store.load(&plan.plan_id).is_err());
+    }
+
+    #[test]
+    fn unknown_fields_and_impossible_dates_are_rejected() {
+        let parse = |s: &str| serde_json::from_str::<PlanOperation>(s);
+        let err = parse(r#"{"action":"reminders_create","title":"x","due_date":"2027-01-01"}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("due_date"), "{err}");
+        assert!(
+            parse(r#"{"action":"notes_move","note_id":"1","destination_folder":"A","folder":"B"}"#)
+                .is_err()
+        );
+        assert!(parse(r#"{"action":"mail_flag","account":"A","mailbox":"B","flagged":true,"messages":[{"local_id":"1","subject":"s","sender":"x"}]}"#).is_err());
+        assert!(
+            serde_json::from_str::<PlanProposal>(r#"{"operations":[],"profile":"open"}"#).is_err()
+        );
+        for (date, ok) in [
+            ("2027-02-28", true),
+            ("2028-02-29", true),
+            ("2027-02-29", false),
+            ("2027-02-30", false),
+            ("2027-13-01", false),
+            ("2027-00-10", false),
+        ] {
+            assert_eq!(crate::calendar::is_local_date(date), ok, "{date}");
+        }
+        assert!(is_local_iso("2027-01-01T23:59"));
+        assert!(!is_local_iso("2027-01-01T24:00"));
+        assert!(!is_local_iso("2027-02-30T09:00"));
+    }
+
+    #[test]
+    fn blocked_folders_stop_plans_at_every_level() {
+        let mut profile = ProfileConfig::default();
+        profile.notes.deny_folders = vec!["Privat".to_string()];
+        let denied = |json: &str| {
+            serde_json::from_str::<PlanOperation>(json)
+                .unwrap()
+                .validate_against_profile("p", &profile)
+                .is_err()
+        };
+        for json in [
+            r#"{"action":"notes_create","folder":"Arbeit/Privat","title":"t","body":"b"}"#,
+            r#"{"action":"notes_create_folder","name":"Neu","parent_folder":"Privat"}"#,
+            r#"{"action":"notes_create_folder","name":"Neu","parent_folder":"Arbeit/Privat"}"#,
+            r#"{"action":"notes_move","note_id":"1","destination_folder":"Privat/Alt"}"#,
+            r#"{"action":"notes_move_folder_contents","source_folder_id":"1","source_folder_path":"Privat/Alt","destination_folder_path":"X"}"#,
+            r#"{"action":"notes_delete_empty_folder","folder_id":"1","folder_name":"Privat/Alt"}"#,
+        ] {
+            assert!(denied(json), "{json}");
+        }
+        assert!(!denied(
+            r#"{"action":"notes_create_folder","name":"Neu","parent_folder":"Arbeit"}"#
+        ));
+    }
+
+    #[test]
+    fn a_lock_of_a_dead_process_is_taken_over() {
+        let store = temp_store("stale-lock");
+        let held = store.acquire_lock("plan-1").unwrap();
+        assert!(store.acquire_lock("plan-1").is_err());
+        drop(held);
+        let lock = store.plans_dir.join("plan-1.lock");
+        // PIDs auf macOS enden bei 99999.
+        fs::write(&lock, "pid=999999 started_at=1\n").unwrap();
+        assert!(store.acquire_lock("plan-1").is_ok());
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn output_redacts_subjects_but_the_plan_keeps_them() {
+        let subject = "Konto DE89 3704 0044 0532 0130 00";
+        let plan = temp_store("redact")
+            .create(
+                "default",
+                &ProfileConfig::default(),
+                PlanProposal {
+                    schema_version: "1.0".to_string(),
+                    summary: None,
+                    operations: vec![PlanOperation::MailMoveBatch {
+                        account: "A".to_string(),
+                        from_mailbox: "INBOX".to_string(),
+                        to_mailbox: "Archiv".to_string(),
+                        messages: vec![MailRef {
+                            local_id: "1".to_string(),
+                            subject: subject.to_string(),
+                        }],
+                    }],
+                },
+                600,
+            )
+            .unwrap();
+        let has_iban = |p: &StoredPlan| serde_json::to_string(p).unwrap().contains("0532");
+        assert!(has_iban(&plan));
+        assert!(!has_iban(&plan.for_output(&DlpConfig::default())));
+    }
+
+    #[test]
+    fn preview_lines_stay_on_one_line() {
+        let op = PlanOperation::NotesCreate {
+            account: None,
+            folder: "A".to_string(),
+            title: "x\n[notes.move] gefälscht\u{1b}[2J".to_string(),
+            body: String::new(),
+        };
+        assert!(!op.preview().contains(['\n', '\u{1b}']));
+        assert!(op.detailed_preview().iter().all(|l| !l.contains('\n')));
     }
 
     #[test]

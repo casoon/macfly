@@ -19,13 +19,12 @@ function isoOrNull(val) {
 // Listet Mails mit Anhängen (nur Metadaten) aus den neuesten `scan_limit` Mails eines Postfachs.
 (function () {
   const input = readInput();
-  const accountFilter = input.account ? String(input.account).toLowerCase() : null;
-  const mailboxFilter = input.mailbox ? String(input.mailbox).toLowerCase() : "inbox";
-  const from = input.from ? String(input.from).toLowerCase() : null;
+  const accountFilter = input.account ? fold(input.account) : null;
+  const mailboxFilter = input.mailbox ? fold(input.mailbox) : "inbox";
+  const from = input.from ? fold(input.from) : null;
   const since = input.since ? new Date(input.since).getTime() : null;
-  const exts = (input.ext || []).map((e) => String(e).toLowerCase());
-  const allowAccounts = (input.allow_accounts || []).map((s) => String(s).toLowerCase());
-  const denyMailboxes = (input.deny_mailboxes || []).map((s) => String(s).toLowerCase());
+  const exts = (input.ext || []).map((e) => fold(e));
+  const denyMailboxes = input.deny_mailboxes || [];
   const limit = Number(input.limit || 50);
   const scanLimit = Number(input.scan_limit || 200);
 
@@ -35,24 +34,25 @@ function isoOrNull(val) {
     try {
       const mbs = Mail.inbox.mailboxes();
       for (let i = 0; i < mbs.length; i++) {
-        inboxes[String(mbs[i].account.name()).toLowerCase()] = String(mbs[i].name()).toLowerCase();
+        inboxes[fold(mbs[i].account.name())] = fold(mbs[i].name());
       }
     } catch (_) {}
   }
 
   const out = [];
+  const unreadable = [];
   const accounts = Mail.accounts();
   for (let i = 0; i < accounts.length; i++) {
     const accName = String(accounts[i].name());
-    const accLower = accName.toLowerCase();
-    if (allowAccounts.length > 0 && !allowAccounts.includes(accLower)) continue;
+    const accLower = fold(accName);
+    if (!accountAllowed(input.allow_accounts, accName)) continue;
     if (accountFilter && accLower !== accountFilter) continue;
 
     const mbs = accounts[i].mailboxes();
     for (let j = 0; j < mbs.length; j++) {
       const mbName = String(mbs[j].name());
-      const mbLower = mbName.toLowerCase();
-      if (denyMailboxes.includes(mbLower)) continue;
+      const mbLower = fold(mbName);
+      if (denyMailboxes.some((d) => isWithin(mbName, d))) continue;
       const matches =
         mbLower === mailboxFilter || (mailboxFilter === "inbox" && inboxes[accLower] === mbLower);
       if (!matches) continue;
@@ -60,7 +60,9 @@ function isoOrNull(val) {
       let ids = [];
       try {
         ids = mbs[j].messages.id() || [];
-      } catch (_) {}
+      } catch (_) {
+        unreadable.push(accName + "/" + mbName);
+      }
       const toScan = Math.min(ids.length, scanLimit);
       for (let k = 0; k < toScan && out.length < limit; k++) {
         const msg = mbs[j].messages.byId(ids[k]);
@@ -68,7 +70,7 @@ function isoOrNull(val) {
         try {
           sender = String(msg.sender() || "");
         } catch (_) {}
-        if (from && !sender.toLowerCase().includes(from)) continue;
+        if (from && !fold(sender).includes(from)) continue;
         let date = null;
         try {
           date = isoOrNull(msg.dateReceived());
@@ -109,5 +111,5 @@ function isoOrNull(val) {
       }
     }
   }
-  return JSON.stringify({ messages: out });
+  return JSON.stringify({ messages: out, unreadable: unreadable });
 })();

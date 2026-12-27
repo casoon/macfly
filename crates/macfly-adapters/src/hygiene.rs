@@ -62,9 +62,12 @@ fn last_used(meta: &fs::Metadata) -> SystemTime {
     m.max(a)
 }
 
-/// Größe in Bytes; folgt keinen Symlinks, zählt höchstens `cap` Einträge.
-fn tree_size(path: &Path) -> u64 {
+/// Größe in Bytes und letzte Benutzung; folgt keinen Symlinks, zählt höchstens 200 000 Einträge.
+/// Das Datum eines Ordners ändert sich nicht, wenn tief darin gearbeitet wird: Es zählt das
+/// jüngste im ganzen Baum. Vom Ordner selbst nur die Änderung, denn schon dieses Auflisten ist ein Zugriff.
+fn tree_usage(path: &Path) -> (u64, SystemTime) {
     let mut total = 0u64;
+    let mut newest = SystemTime::UNIX_EPOCH;
     let mut stack = vec![path.to_path_buf()];
     let mut seen = 0usize;
     while let Some(p) = stack.pop() {
@@ -72,20 +75,22 @@ fn tree_size(path: &Path) -> u64 {
             continue;
         };
         if meta.is_dir() {
+            newest = newest.max(meta.modified().unwrap_or(SystemTime::UNIX_EPOCH));
             if let Ok(rd) = fs::read_dir(&p) {
                 for e in rd.flatten() {
                     seen += 1;
                     if seen > 200_000 {
-                        return total;
+                        return (total, newest);
                     }
                     stack.push(e.path());
                 }
             }
         } else {
             total += meta.len();
+            newest = newest.max(last_used(&meta));
         }
     }
-    total
+    (total, newest)
 }
 
 fn artifact_kind(dir: &Path, name: &str) -> Option<&'static str> {
@@ -114,11 +119,12 @@ fn find_artifacts(root: &Path, out: &mut Vec<HygieneItem>) {
             }
             let name = e.file_name().to_string_lossy().to_string();
             if let Some(kind) = artifact_kind(&path, &name) {
+                let (size_bytes, used) = tree_usage(&path);
                 out.push(HygieneItem {
                     path: path.display().to_string(),
                     kind: kind.to_string(),
-                    size_bytes: tree_size(&path),
-                    last_used_days: days_since(last_used(&meta)),
+                    size_bytes,
+                    last_used_days: days_since(used),
                 });
                 continue;
             }
@@ -174,16 +180,12 @@ impl HygieneAdapter {
                 if meta.file_type().is_symlink() {
                     continue;
                 }
-                let size = if meta.is_dir() {
-                    tree_size(&path)
-                } else {
-                    meta.len()
-                };
+                let (size, used) = tree_usage(&path);
                 let item = HygieneItem {
                     path: path.display().to_string(),
                     kind: if meta.is_dir() { "folder" } else { "file" }.to_string(),
                     size_bytes: size,
-                    last_used_days: days_since(last_used(&meta)),
+                    last_used_days: days_since(used),
                 };
                 if item.last_used_days >= older_than_days {
                     stale.push(item.clone());
@@ -223,25 +225,7 @@ impl HygieneAdapter {
                 "Operation gehört nicht zum Hygiene-Adapter".to_string(),
             ));
         };
-        let roots: Vec<PathBuf> = profile
-            .hygiene
-            .roots()
-            .iter()
-            .filter_map(|r| fs::canonicalize(r).ok())
-            .collect();
-        let mut resolved = Vec::new();
-        for raw in paths {
-            let lexical = profile.hygiene.check_path(raw)?;
-            // Symlinks dürfen nicht aus dem erlaubten Ordner hinausführen.
-            let real = fs::canonicalize(&lexical)
-                .map_err(|_| MacflyError::NotFound(format!("Pfad '{raw}' existiert nicht")))?;
-            if !roots.iter().any(|r| real.starts_with(r) && &real != r) {
-                return Err(MacflyError::ScopeDenied(format!(
-                    "Pfad '{raw}' führt außerhalb von `hygiene.allow_dirs`"
-                )));
-            }
-            resolved.push(real.display().to_string());
-        }
+        let resolved = resolve_trash_paths(profile, paths)?;
         let res: RawMutateResponse = run_jxa(
             "Finder",
             SCRIPT_TRASH,
@@ -253,6 +237,40 @@ impl HygieneAdapter {
         }
         Ok(res.detail)
     }
+}
+
+/// Echte Pfade der Objekte für den Papierkorb, alle innerhalb der erlaubten Ordner.
+fn resolve_trash_paths(
+    profile: &ProfileConfig,
+    paths: &[String],
+) -> Result<Vec<String>, MacflyError> {
+    let roots: Vec<PathBuf> = profile
+        .hygiene
+        .roots()
+        .iter()
+        .filter_map(|r| fs::canonicalize(r).ok())
+        .collect();
+    let mut resolved = Vec::new();
+    for raw in paths {
+        // Neu zusammengesetzt, denn mit Schrägstrich am Ende gälte ein Link als sein Ziel.
+        let lexical: PathBuf = profile.hygiene.check_path(raw)?.components().collect();
+        // Der Finder löst einen Link auf und nähme das Ziel statt des Links.
+        if lexical.is_symlink() {
+            return Err(MacflyError::PlanError(format!(
+                "'{raw}' ist ein Symlink; nenne das Ziel selbst oder entferne den Link von Hand"
+            )));
+        }
+        // Symlinks dürfen nicht aus dem erlaubten Ordner hinausführen.
+        let real = fs::canonicalize(&lexical)
+            .map_err(|_| MacflyError::NotFound(format!("Pfad '{raw}' existiert nicht")))?;
+        if !roots.iter().any(|r| real.starts_with(r) && &real != r) {
+            return Err(MacflyError::ScopeDenied(format!(
+                "Pfad '{raw}' führt außerhalb von `hygiene.allow_dirs`"
+            )));
+        }
+        resolved.push(real.display().to_string());
+    }
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -279,6 +297,49 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].kind, "node_modules");
         assert_eq!(out[0].size_bytes, 4);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_symlink_never_sends_its_target_to_the_trash() {
+        let root = temp_dir("link");
+        fs::write(root.join("ziel.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(root.join("ziel.txt"), root.join("link")).unwrap();
+        let mut profile = ProfileConfig::default();
+        profile.hygiene.allow_dirs = vec![root.display().to_string()];
+        let check =
+            |name: &str| resolve_trash_paths(&profile, &[root.join(name).display().to_string()]);
+        assert_eq!(check("ziel.txt").unwrap().len(), 1);
+        fs::create_dir(root.join("ordner")).unwrap();
+        std::os::unix::fs::symlink(root.join("ordner"), root.join("zu")).unwrap();
+        for link in ["link", "zu", "zu/", "zu/."] {
+            assert!(check(link).is_err(), "{link}");
+        }
+        assert_eq!(check("ordner/").unwrap().len(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_folder_counts_as_used_when_something_deep_inside_changed() {
+        let root = temp_dir("used");
+        let deep = root.join("projekt/src");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("neu.txt"), "x").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(400 * 86_400);
+        for dir in [&deep, &root.join("projekt")] {
+            fs::File::open(dir).unwrap().set_modified(old).unwrap();
+        }
+        let mut profile = ProfileConfig::default();
+        profile.hygiene.allow_dirs = vec![root.display().to_string()];
+        let audit = || HygieneAdapter::new(5).audit(&profile, &[], 90, 1).unwrap();
+        assert!(audit().stale.is_empty());
+        let file = fs::File::options()
+            .write(true)
+            .open(deep.join("neu.txt"))
+            .unwrap();
+        file.set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
+            .unwrap();
+        assert_eq!(audit().stale.len(), 1);
         let _ = fs::remove_dir_all(root);
     }
 

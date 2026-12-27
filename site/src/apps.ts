@@ -46,7 +46,7 @@ macfly notes audit
 macfly notes search "invoice"
 macfly notes read <note-id>
 macfly notes export --output ./notes-md
-macfly notes import ./ideas.md --folder "00 · Inbox"
+macfly notes import --input ./ideas.md --folder "00 · Inbox"
 macfly index search "tax 2026" --source notes`,
     limits: [
       'Password-protected notes are skipped by default.',
@@ -152,7 +152,7 @@ macfly context weekly-review`,
     commands: `macfly reminders list --overdue
 macfly reminders audit --older-than-days 180
 macfly reminders export --output ./todo.md
-macfly reminders import ./tasks.md --list "Inbox"`,
+macfly reminders import --input ./tasks.md --list "Inbox"`,
     limits: [
       'Reminders are never deleted.',
       'Each reference carries its title, and the plan skips an item whose title has changed since the audit.',

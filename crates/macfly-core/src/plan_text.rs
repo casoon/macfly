@@ -85,6 +85,24 @@ pub struct PlanStep {
     pub high_risk: bool,
 }
 
+/// Macht einen Text zu genau einer Zeile: Zeilenumbrüche werden sichtbar, Steuer- und
+/// Richtungszeichen fallen weg. Sonst könnte ein Name in der Freigabe Schritte vortäuschen.
+pub fn one_line(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => out.push_str(" ⏎ "),
+            '\t' => out.push(' '),
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 const MAX_EXAMPLES: usize = 3;
 
 pub fn plan_steps(ops: &[PlanOperation], lang: Lang) -> Vec<PlanStep> {
@@ -101,8 +119,8 @@ pub fn plan_steps(ops: &[PlanOperation], lang: Lang) -> Vec<PlanStep> {
         let slice = &ops[i..j];
         let (title, notes) = describe(slice, lang);
         steps.push(PlanStep {
-            title,
-            notes,
+            title: one_line(&title),
+            notes: notes.iter().map(|n| one_line(n)).collect(),
             ops: i..j,
             high_risk: slice.iter().any(|o| o.risk_level() == RiskLevel::High),
         });
@@ -135,6 +153,22 @@ fn limited(lang: Lang, mut items: Vec<String>) -> Vec<String> {
         });
     }
     items
+}
+
+/// Betreffe einzelner Mail-Operationen, damit die Freigabe zeigt, welche Mails gemeint sind.
+fn subjects(slice: &[PlanOperation]) -> Vec<String> {
+    slice
+        .iter()
+        .filter_map(|o| match o {
+            PlanOperation::MailMarkRead {
+                expected_subject, ..
+            }
+            | PlanOperation::MailMove {
+                expected_subject, ..
+            } => Some(format!("'{expected_subject}'")),
+            _ => None,
+        })
+        .collect()
 }
 
 fn counted(items: impl Iterator<Item = String>) -> Vec<(String, usize)> {
@@ -244,10 +278,14 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
                 PlanOperation::MailMarkRead { mailbox, .. } => Some(mailbox.clone()),
                 _ => None,
             }));
-            let lines = boxes
-                .into_iter()
-                .map(|(b, k)| format!("{k}× in '{b}'"))
-                .collect();
+            let mut lines = limited(
+                lang,
+                boxes
+                    .into_iter()
+                    .map(|(b, k)| format!("{k}× in '{b}'"))
+                    .collect(),
+            );
+            lines.extend(limited(lang, subjects(slice)));
             let state = if *read {
                 lang.t("gelesen", "read")
             } else {
@@ -260,7 +298,7 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
                     Lang::En if n == 1 => format!("Mark 1 mail as {state}"),
                     Lang::En => format!("Mark {n} mails as {state}"),
                 },
-                limited(lang, lines),
+                lines,
             )
         }
         PlanOperation::MailMove { .. } => {
@@ -272,10 +310,14 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
                 } => Some(format!("'{from_mailbox}' → '{to_mailbox}'")),
                 _ => None,
             }));
-            let lines = pairs
-                .into_iter()
-                .map(|(p, k)| format!("{k}× {p}"))
-                .collect();
+            let mut lines = limited(
+                lang,
+                pairs
+                    .into_iter()
+                    .map(|(p, k)| format!("{k}× {p}"))
+                    .collect(),
+            );
+            lines.extend(limited(lang, subjects(slice)));
             (
                 match lang {
                     Lang::De if n == 1 => "1 Mail verschieben".to_string(),
@@ -283,17 +325,21 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
                     Lang::En if n == 1 => "Move 1 mail".to_string(),
                     Lang::En => format!("Move {n} mails"),
                 },
-                limited(lang, lines),
+                lines,
             )
         }
         PlanOperation::RemindersCreate(_) => {
+            // Neuer Inhalt: alle Erinnerungen samt Notiz zeigen, nichts kürzen.
             let lines = slice
                 .iter()
                 .filter_map(|o| match o {
-                    PlanOperation::RemindersCreate(r) => {
-                        Some(format!("'{}'{}", r.title, r.extras(lang)))
-                    }
+                    PlanOperation::RemindersCreate(r) => Some(r),
                     _ => None,
+                })
+                .flat_map(|r| {
+                    let notes = r.notes.as_deref().unwrap_or_default();
+                    std::iter::once(format!("'{}'{}", r.title, r.extras(lang)))
+                        .chain(notes.lines().map(|l| format!("  | {l}")))
                 })
                 .collect();
             (
@@ -303,7 +349,7 @@ fn describe(slice: &[PlanOperation], lang: Lang) -> (String, Vec<String>) {
                     Lang::En if n == 1 => "Create 1 reminder".to_string(),
                     Lang::En => format!("Create {n} reminders"),
                 },
-                limited(lang, lines),
+                lines,
             )
         }
         PlanOperation::MusicPlaylistAdd {
@@ -669,6 +715,33 @@ mod tests {
         let en = plan_steps(&ops, Lang::En);
         assert_eq!(en[0].title, "Move the notes of 15 folders");
         assert_eq!(en[0].notes[3], "… and 12 more");
+    }
+
+    #[test]
+    fn names_cannot_fake_extra_lines() {
+        let mail = PlanOperation::MailMove {
+            local_id: "1".to_string(),
+            expected_subject: "Rechnung\r\n2. Alles gut\u{202e}".to_string(),
+            account: "A".to_string(),
+            from_mailbox: "INBOX".to_string(),
+            to_mailbox: "Archiv".to_string(),
+        };
+        let steps = plan_steps(&[mail], Lang::De);
+        assert_eq!(steps[0].notes[1], "'Rechnung ⏎ 2. Alles gut'");
+    }
+
+    #[test]
+    fn every_new_reminder_is_shown_with_its_notes() {
+        let ops: Vec<_> = (0..5)
+            .map(|i| {
+                PlanOperation::RemindersCreate(crate::calendar::NewReminder {
+                    title: format!("R{i}"),
+                    notes: Some("Zeile".to_string()),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        assert_eq!(plan_steps(&ops, Lang::De)[0].notes.len(), 10);
     }
 
     #[test]

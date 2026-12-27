@@ -52,14 +52,16 @@ profile scopes reduce exposure to only what you explicitly allow.
 
 ## Read-Side Data Firewall (DLP)
 
-Every `notes read` and `mail read` passes through the deterministic Rust DLP
-pipeline before leaving the process:
+Every `notes read` and `mail read`, note titles, mail subjects and the output of
+Shortcuts pass through the deterministic Rust DLP pipeline before leaving the
+process:
 
 1. **Scope enforcement:** Account, folder, and mailbox policies are checked
-   before and after retrieval. Password-protected Apple Notes are skipped by
+   before and after retrieval, for every level of the folder path and regardless
+   of upper and lower case or Unicode form. Password-protected Apple Notes are skipped by
    default (`skip_password_protected: true`).
 2. **Pattern redaction:** Built-in linear-time patterns mask:
-   - `private_key` (PEM private key blocks)
+   - `private_key` (PEM and PGP private key blocks, also when cut off)
    - `api_key` (`sk-...`, `ghp_...`, `AKIA...`, `AIza...`, `xox...`)
    - `iban` (European IBAN formats)
    - `credit_card` (13–19 digit card numbers with or without separators, only

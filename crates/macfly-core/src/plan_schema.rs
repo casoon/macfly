@@ -82,7 +82,7 @@ pub const ACTION_DOCS: &[ActionDoc] = &[
         action: "notes_append",
         app: "Notes",
         summary: "Append text to an existing note.",
-        tips: "Get `note_id` and `revision` from `notes_read`. Pass the hash as `expected_revision` so the plan fails instead of overwriting a note that changed meanwhile.",
+        tips: "Get `note_id` and `revision` from `notes_read`. Pass the hash as `expected_revision` so the plan fails instead of overwriting a note that changed meanwhile. Refused for notes with attachments or images.",
         fields: &[
             f("note_id", "string", true, "ID from notes_list / notes_read"),
             f(

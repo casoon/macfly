@@ -8,18 +8,28 @@ function readInput() {
 
 function findMailbox(Mail, accountName, mailboxName) {
   const accounts = Mail.accounts();
-  const accNeedle = String(accountName).toLowerCase();
-  const mbNeedle = String(mailboxName).toLowerCase();
+  const accNeedle = fold(accountName);
+  const mbNeedle = fold(mailboxName);
   for (let i = 0; i < accounts.length; i++) {
-    if (String(accounts[i].name()).toLowerCase() !== accNeedle) continue;
+    if (fold(accounts[i].name()) !== accNeedle) continue;
     const mbs = accounts[i].mailboxes();
     for (let j = 0; j < mbs.length; j++) {
-      if (String(mbs[j].name()).toLowerCase() === mbNeedle) {
+      if (fold(mbs[j].name()) === mbNeedle) {
         return { account: accounts[i], mailbox: mbs[j] };
       }
     }
   }
   throw new Error("Postfach nicht gefunden: " + accountName + "/" + mailboxName);
+}
+
+// Absender eines Kontos: Name und erste Adresse.
+function senderOf(Mail, accountName) {
+  const acc = Mail.accounts().find((a) => fold(a.name()) === fold(accountName));
+  if (!acc) throw new Error("Konto nicht gefunden: " + accountName);
+  const address = (acc.emailAddresses() || [])[0];
+  if (!address) throw new Error("Konto hat keine Absenderadresse: " + accountName);
+  const name = String(acc.fullName() || "").trim();
+  return name ? name + " <" + address + ">" : String(address);
 }
 
 // Message ids are global in Apple Mail: byId resolves the message wherever it
@@ -30,6 +40,7 @@ function findMailbox(Mail, accountName, mailboxName) {
 function findMessage(found, localId) {
   const id = Number(localId);
   const notFound = new Error("Mail nicht gefunden: " + localId);
+  notFound.notFound = true;
   if (!Number.isInteger(id)) throw notFound;
   const msg = found.mailbox.messages.byId(id);
   if (!msg.exists()) throw notFound;
@@ -83,9 +94,9 @@ function checkSubject(msg, expected, id) {
         const sigs = Mail.signatures();
         if (sigs.length > 0) {
           if (input.signature_name) {
-            const needle = String(input.signature_name).toLowerCase();
+            const needle = fold(input.signature_name);
             for (let s = 0; s < sigs.length; s++) {
-              if (String(sigs[s].name()).toLowerCase() === needle) {
+              if (fold(sigs[s].name()) === needle) {
                 sigObj = sigs[s];
                 break;
               }
@@ -99,11 +110,13 @@ function checkSubject(msg, expected, id) {
       bodyText = bodyText + "\n\n" + String(input.signature_text);
     }
 
-    const msg = Mail.OutgoingMessage({
+    const props = {
       subject: String(input.subject || ""),
       content: bodyText,
       visible: true,
-    });
+    };
+    if (input.account) props.sender = senderOf(Mail, input.account);
+    const msg = Mail.OutgoingMessage(props);
     Mail.outgoingMessages.push(msg);
 
     const toList = input.to || [];
@@ -162,16 +175,16 @@ function checkSubject(msg, expected, id) {
 
   if (action === "mail_create_mailbox") {
     const accounts = Mail.accounts();
-    const accNeedle = String(input.account).toLowerCase();
+    const accNeedle = fold(input.account);
     let account = null;
     for (let i = 0; i < accounts.length; i++) {
-      if (String(accounts[i].name()).toLowerCase() === accNeedle) account = accounts[i];
+      if (fold(accounts[i].name()) === accNeedle) account = accounts[i];
     }
     if (!account) throw new Error("Konto nicht gefunden: " + input.account);
-    const needle = String(input.name).toLowerCase();
+    const needle = fold(input.name);
     const mbs = account.mailboxes();
     for (let j = 0; j < mbs.length; j++) {
-      if (String(mbs[j].name()).toLowerCase() === needle) {
+      if (fold(mbs[j].name()) === needle) {
         return JSON.stringify({
           ok: true,
           detail: "Postfach '" + input.name + "' existiert bereits in " + input.account,
@@ -183,6 +196,18 @@ function checkSubject(msg, expected, id) {
       ok: true,
       detail: "Postfach '" + input.name + "' in " + input.account + " angelegt",
     });
+  }
+
+  // Nur lesend: Betreffe für die Gegenprobe geschwärzter Betreffe (siehe `restore_subjects`).
+  if (action === "mail_subjects") {
+    const found = findMailbox(Mail, input.account, input.mailbox);
+    const subjects = {};
+    for (const id of input.ids || []) {
+      try {
+        subjects[id] = String(findMessage(found, id).subject() || "");
+      } catch (_) {}
+    }
+    return JSON.stringify({ ok: true, detail: "", subjects: subjects });
   }
 
   if (action === "mail_flag") {
@@ -210,8 +235,10 @@ function checkSubject(msg, expected, id) {
   if (action === "mail_move_batch") {
     const src = findMailbox(Mail, input.account, input.from_mailbox);
     const dst = findMailbox(Mail, input.account, input.to_mailbox);
-    let done = 0;
+    const moved = [];
     const failed = [];
+    const missing = [];
+    const unclear = [];
     // Erst alle prüfen, dann in EINEM Aufruf verschieben: einzeln dauert jede Mail mehrere
     // Sekunden (IMAP), als Stapel läuft es in einem Zug.
     const ready = [];
@@ -221,18 +248,22 @@ function checkSubject(msg, expected, id) {
         checkSubject(msg, ref.subject, ref.local_id);
         ready.push({ ref: ref, msg: msg });
       } catch (e) {
-        failed.push(ref.local_id + ": " + e.message);
+        // `unclear`: Diese Mails kann ein abgebrochener Lauf noch verschoben haben.
+        if (e.notFound && (input.unclear || []).includes(ref.local_id)) missing.push(ref.local_id);
+        else failed.push(ref.local_id + ": " + e.message);
       }
     }
     try {
       if (ready.length > 0) Mail.move(ready.map((r) => r.msg), { to: dst.mailbox });
-      done = ready.length;
+      moved.push(...ready.map((r) => r.ref.local_id));
     } catch (_) {
       for (const r of ready) {
         try {
           Mail.move(r.msg, { to: dst.mailbox });
-          done++;
+          moved.push(r.ref.local_id);
         } catch (e) {
+          // Der Sammelaufruf kann sie vor seinem Abbruch noch verschoben haben.
+          unclear.push(r.ref.local_id);
           failed.push(r.ref.local_id + ": " + e.message);
         }
       }
@@ -240,8 +271,11 @@ function checkSubject(msg, expected, id) {
     return JSON.stringify({
       ok: failed.length === 0,
       detail:
-        done + " Mail(s) verschoben: " + input.from_mailbox + " → " + input.to_mailbox +
+        moved.length + " Mail(s) verschoben: " + input.from_mailbox + " → " + input.to_mailbox +
+        (missing.length ? "; nicht mehr im Quellpostfach: " + missing.length : "") +
         (failed.length ? "; fehlgeschlagen: " + failed.join("; ") : ""),
+      moved: moved.concat(missing),
+      unclear: unclear,
     });
   }
 
@@ -250,12 +284,13 @@ function checkSubject(msg, expected, id) {
     const fm = $.NSFileManager.defaultManager;
     const dir = String(input.destination);
     fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, $(), null);
-    const exts = (input.ext || []).map((e) => String(e).toLowerCase());
+    const exts = (input.ext || []).map((e) => fold(e));
     const saved = [];
     const failed = [];
     // Nie überschreiben: bei vorhandenem Namen " (2)", " (3)" … anhängen.
     function freePath(name) {
-      const clean = name.replace(/[\/:]/g, "_");
+      // Kein führender Punkt: Ein Anhang soll nicht als versteckte Datei (`.zshrc`) landen.
+      const clean = name.replace(/[\/:]/g, "_").replace(/^\.+/, "_");
       const dot = clean.lastIndexOf(".");
       const stem = dot > 0 ? clean.slice(0, dot) : clean;
       const ext = dot > 0 ? clean.slice(dot) : "";

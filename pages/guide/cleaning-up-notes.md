@@ -99,8 +99,8 @@ If anything is still inside, MacFly aborts safely rather than deleting data.
 4. **Rich-note edits vs. lossless moves:**
    Moving a note object is lossless. Replacing a note's HTML body via scripting
    is *not* — it destroys attachments and checklists. MacFly's fidelity guard
-   therefore separates safe `move` / `append` operations from destructive body
-   replacement.
+   therefore separates safe operations from destructive body replacement:
+   `move` always works, `append` is refused for notes with attachments or images.
 5. **macOS folder-count caching during cleanup:**
    Immediately after deleting child folders, Apple Notes' cached
    `folder.folders.length` can lag behind reality. MacFly resolves active

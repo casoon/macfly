@@ -15,7 +15,7 @@ function inboxNames(Mail) {
     const mbs = Mail.inbox.mailboxes();
     for (let i = 0; i < mbs.length; i++) {
       try {
-        map[String(mbs[i].account.name()).toLowerCase()] = String(mbs[i].name()).toLowerCase();
+        map[fold(mbs[i].account.name())] = fold(mbs[i].name());
       } catch (_) {}
     }
   } catch (_) {}
@@ -68,12 +68,11 @@ function readColumns(mb, n) {
 
 (function () {
   const input = readInput();
-  const accountFilter = input.account ? String(input.account).toLowerCase() : null;
-  const mailboxFilter = input.mailbox ? String(input.mailbox).toLowerCase() : "inbox";
+  const accountFilter = input.account ? fold(input.account) : null;
+  const mailboxFilter = input.mailbox ? fold(input.mailbox) : "inbox";
   const unreadOnly = Boolean(input.unread_only);
-  const query = input.query ? String(input.query).toLowerCase() : null;
-  const allowAccounts = (input.allow_accounts || []).map((s) => String(s).toLowerCase());
-  const denyMailboxes = (input.deny_mailboxes || []).map((s) => String(s).toLowerCase());
+  const query = input.query ? fold(input.query) : null;
+  const denyMailboxes = input.deny_mailboxes || [];
   const limit = Number(input.limit || 25);
   const scanLimit = Number(input.scan_limit || 150);
   const withUnsubscribe = Boolean(input.with_unsubscribe);
@@ -85,24 +84,25 @@ function readColumns(mb, n) {
 
   const Mail = Application("Mail");
   const out = [];
+  const unreadable = [];
   const accounts = Mail.accounts();
   const inboxes = mailboxFilter === "inbox" ? inboxNames(Mail) : {};
 
   for (let i = 0; i < accounts.length; i++) {
     const acc = accounts[i];
     const accName = String(acc.name());
-    const accLower = accName.toLowerCase();
+    const accLower = fold(accName);
 
-    if (allowAccounts.length > 0 && !allowAccounts.includes(accLower)) continue;
+    if (!accountAllowed(input.allow_accounts, accName)) continue;
     if (accountFilter && accLower !== accountFilter) continue;
 
     const mbs = acc.mailboxes();
     for (let j = 0; j < mbs.length; j++) {
       const mb = mbs[j];
       const mbName = String(mb.name());
-      const mbLower = mbName.toLowerCase();
+      const mbLower = fold(mbName);
 
-      if (denyMailboxes.includes(mbLower)) continue;
+      if (denyMailboxes.some((d) => isWithin(mbName, d))) continue;
       if (
         mailboxFilter !== "*" &&
         !mailboxMatches(mailboxFilter, mbLower, accLower, inboxes)
@@ -117,7 +117,7 @@ function readColumns(mb, n) {
       try {
         ids = mb.messages.id() || [];
       } catch (_) {
-        ids = [];
+        unreadable.push(accName + "/" + mbName);
       }
       if (ids.length === 0) continue;
 
@@ -161,6 +161,8 @@ function readColumns(mb, n) {
         senders = cols.sender;
       }
 
+      // Grenze je Postfach: sonst verdrängt das erste volle Postfach alle weiteren Konten.
+      let taken = 0;
       for (const k of positions) {
         const msg = mb.messages.byId(ids[k]);
 
@@ -185,8 +187,8 @@ function readColumns(mb, n) {
 
         if (
           query &&
-          !subject.toLowerCase().includes(query) &&
-          !sender.toLowerCase().includes(query)
+          !fold(subject).includes(query) &&
+          !fold(sender).includes(query)
         ) {
           continue;
         }
@@ -239,7 +241,8 @@ function readColumns(mb, n) {
           has_unsubscribe: hasUnsubscribe,
         });
 
-        if (!onlyIds && out.length >= limit * 2) break;
+        taken++;
+        if (!onlyIds && taken >= limit) break;
       }
     }
   }
@@ -253,5 +256,6 @@ function readColumns(mb, n) {
   return JSON.stringify({
     total_matched: out.length,
     messages: limit > 0 ? out.slice(0, limit) : out,
+    unreadable: unreadable,
   });
 })();

@@ -17,42 +17,11 @@ function isoOrNull(val) {
   }
 }
 
-function buildFolderPaths(folders) {
-  const meta = {};
-  for (let j = 0; j < folders.length; j++) {
-    const f = folders[j];
-    const id = String(f.id());
-    const name = String(f.name());
-    let parentId = null;
-    try {
-      const c = f.container();
-      if (c && c.id) parentId = String(c.id());
-    } catch (_) {}
-    meta[id] = { id, name, parentId };
-  }
-  const paths = {};
-  for (const id of Object.keys(meta)) {
-    const parts = [];
-    const seen = new Set();
-    let cur = meta[id];
-    while (cur && !seen.has(cur.id)) {
-      seen.add(cur.id);
-      parts.unshift(cur.name);
-      cur = cur.parentId && meta[cur.parentId] ? meta[cur.parentId] : null;
-    }
-    paths[id] = parts.join("/");
-  }
-  return paths;
-}
-
 (function () {
   const input = readInput();
-  const accountFilter = input.account ? String(input.account).toLowerCase() : null;
-  const folderFilter = input.folder ? String(input.folder).toLowerCase() : null;
-  const query = input.query ? String(input.query).toLowerCase() : null;
-  const denyFolders = (input.deny_folders || []).map((s) => String(s).toLowerCase());
-  const allowFolders = (input.allow_folders || []).map((s) => String(s).toLowerCase());
-  const allowAccounts = (input.allow_accounts || []).map((s) => String(s).toLowerCase());
+  const accountFilter = input.account ? fold(input.account) : null;
+  const folderFilter = input.folder ? fold(input.folder) : null;
+  const query = input.query ? fold(input.query) : null;
   const skipProtected = input.skip_password_protected !== false;
   const limit = Number(input.limit || 0);
 
@@ -63,31 +32,18 @@ function buildFolderPaths(folders) {
   for (let i = 0; i < accounts.length; i++) {
     const acc = accounts[i];
     const accName = String(acc.name());
-    const accLower = accName.toLowerCase();
+    if (!accountAllowed(input.allow_accounts, accName)) continue;
+    if (accountFilter && fold(accName) !== accountFilter) continue;
 
-    if (allowAccounts.length > 0 && !allowAccounts.includes(accLower)) continue;
-    if (accountFilter && accLower !== accountFilter) continue;
+    const idx = buildFolderIndex(acc);
 
-    const folders = acc.folders();
-    const paths = buildFolderPaths(folders);
-
-    for (let j = 0; j < folders.length; j++) {
-      const f = folders[j];
-      const fId = String(f.id());
+    for (const fId of Object.keys(idx.byId)) {
+      const f = idx.byId[fId];
       const fName = String(f.name());
-      const fPath = paths[fId] || fName;
-      const fLower = fName.toLowerCase();
-      const fPathLower = fPath.toLowerCase();
+      const fPath = idx.pathById[fId];
 
-      if (denyFolders.includes(fLower) || denyFolders.includes(fPathLower)) continue;
-      if (
-        allowFolders.length > 0 &&
-        !allowFolders.includes(fLower) &&
-        !allowFolders.includes(fPathLower)
-      ) {
-        continue;
-      }
-      if (folderFilter && fLower !== folderFilter && fPathLower !== folderFilter) continue;
+      if (!folderAllowed(input, fPath)) continue;
+      if (folderFilter && fold(fName) !== folderFilter && fold(fPath) !== folderFilter) continue;
 
       const count = f.notes.length;
       if (count === 0) continue;
@@ -108,7 +64,7 @@ function buildFolderPaths(folders) {
         if (skipProtected && isProtected) continue;
 
         const title = String(names[k] || "(Ohne Titel)");
-        if (query && !title.toLowerCase().includes(query)) continue;
+        if (query && !fold(title).includes(query)) continue;
 
         out.push({
           id: String(ids[k]),

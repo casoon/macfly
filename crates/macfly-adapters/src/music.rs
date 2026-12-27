@@ -298,3 +298,50 @@ impl MusicAdapter {
         Ok(res.detail)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playlist_needs_known_tracks_and_never_doubles_them() {
+        const FAKE: &str = r#"
+            const log = [];
+            const tracks = (ids) => {
+              const hit = (id) => ids.filter((x) => x === id).map((x) => ({ id: x }));
+              return { length: ids.length, persistentID: () => ids, whose: (q) => () => hit(q.persistentID) };
+            };
+            const lists = { Alt: { tracks: tracks(["1"]) } };
+            const userPlaylists = { whose: (q) => () => (lists[q.name] ? [lists[q.name]] : []) };
+            const fakeApp = () => ({
+              libraryPlaylists: [{ tracks: tracks(["1", "2"]) }],
+              userPlaylists: userPlaylists,
+              make: (x) => { log.push("neu"); return { tracks: tracks([]) }; },
+              duplicate: (t) => log.push(t.id),
+            });
+        "#;
+        let run = |playlist: &str, ids: &[&str]| -> serde_json::Value {
+            let script = SCRIPT_MUTATE.replace("Application(", "fakeApp(");
+            assert!(!script.contains("Application("), "erreicht die echte App");
+            let script = script.replacen("(function () {", "const start = function () {", 1);
+            let body = script.trim_end().trim_end_matches("})();");
+            let script = format!(
+                "{FAKE}\n{body}}};\nlet ok = true; try {{ start(); }} catch (_) {{ ok = false; }}\nJSON.stringify({{ ok, log }});"
+            );
+            let input = serde_json::json!({
+                "action": "music_playlist_add", "playlist": playlist, "track_ids": ids,
+                "allow_existing": true,
+            });
+            run_jxa("test", &script, &input, 30).unwrap()
+        };
+        assert_eq!(
+            run("Neu", &["9"]),
+            serde_json::json!({ "ok": false, "log": [] })
+        );
+        assert_eq!(
+            run("Neu", &["2", "2"])["log"],
+            serde_json::json!(["neu", "2"])
+        );
+        assert_eq!(run("Alt", &["1", "2"])["log"], serde_json::json!(["2"]));
+    }
+}

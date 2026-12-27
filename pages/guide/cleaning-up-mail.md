@@ -14,7 +14,7 @@ them in reviewed batches, and only then let a daily job repeat them. Mails are o
 ```bash
 macfly mail overview                       # unread counts per mailbox
 macfly mail list --account iCloud --scan-limit 600
-macfly mail search --query "github" --scan-limit 600
+macfly mail search "github" --scan-limit 600
 ```
 
 `--scan-limit` sets how many of the newest mails are read per mailbox (defaults: list 150,
@@ -37,8 +37,7 @@ is low risk and idempotent:
 ```bash
 macfly plan create --stdin < folders.json
 macfly plan inspect <plan-id>
-macfly plan approve <plan-id>
-macfly plan apply <plan-id>
+macfly plan approve <plan-id>             # only if the plan waits for approval; applies it right away
 ```
 
 Use the built-in `Archive` folder for archiving instead of creating your own.
@@ -77,8 +76,7 @@ The first matching rule wins and flagged mails are never moved. Full rule refere
 macfly mail rules check --scan-limit 600   # hits per rule, nothing changes
 macfly mail rules plan                      # creates a mail_move_batch plan
 macfly plan inspect <plan-id>               # read the exact mails before approving
-macfly plan approve <plan-id>               # terminal + code; Touch ID if enabled
-macfly plan apply <plan-id>
+macfly plan approve <plan-id>               # terminal + code, or Touch ID; applies it right away
 ```
 
 Check again afterwards: older mails that were outside the scan window show up as new
@@ -100,8 +98,8 @@ From now on `macfly mail rules run` (and the daily job) approves and applies its
 while the rule hash matches, up to `--max-mails` (default 200) per run. Editing any rule
 invalidates the trust; `macfly mail rules trust --revoke` withdraws it. Without trust the
 job only prepares a plan that waits seven days for your approval. Every applied plan is
-recorded in the audit journal. `mail.protect_senders` and `mail.protect_subjects` do not
-change the trust hash: they only restrict, so editing them keeps the trust.
+recorded in the audit journal. `mail.protect_senders` and `mail.protect_subjects` belong to
+the trusted rule set: changing them ends the trust as well.
 
 Each run ends with a summary (moved per folder, protected, skipped, plan id); the scheduled
 job also posts a notification with counts and folder names, never subjects. If a run moved
@@ -183,9 +181,9 @@ Strategy that works on a huge INBOX:
    `mail rules undo` moves them back.
 
 If a block still times out or Mail stays busy, macfly reports how many mails were already
-moved. Those mails stay where they are. Do not resume the interrupted plan with `--resume`
-(its already moved mails would no longer be found); run `mail rules run` again instead. It
-scans again, does not find the moved mails any more and continues with the rest.
+moved. Those mails stay where they are, and the plan is marked `partially_applied`. Continue
+it with `macfly plan apply <plan-id> --resume` (moved mails are skipped), take it back with
+`macfly mail rules undo --plan <plan-id>`, or run `mail rules run` again, which scans afresh.
 
 ## Pitfalls seen in practice
 

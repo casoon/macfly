@@ -377,7 +377,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -390,6 +389,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]

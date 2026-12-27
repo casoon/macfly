@@ -16,9 +16,9 @@ use macfly_adapters::context::{
 };
 use macfly_adapters::executor::{apply_approved_plan_with_progress, move_totals};
 use macfly_adapters::hygiene::HygieneAdapter;
-use macfly_adapters::index::SearchIndex;
+use macfly_adapters::index::{SearchIndex, index_path};
 use macfly_adapters::mail::AttachmentQuery;
-use macfly_adapters::mail::{ListMailQuery, MailAdapter};
+use macfly_adapters::mail::{ListMailQuery, MailAdapter, ScanOptions, require_readable};
 use macfly_adapters::mail_rules;
 use macfly_adapters::music::MusicAdapter;
 use macfly_adapters::notes::{ListNotesQuery, NotesAdapter};
@@ -27,7 +27,7 @@ use macfly_adapters::safari::SafariAdapter;
 use macfly_adapters::shortcuts::ShortcutsAdapter;
 use macfly_adapters::touch_id::{self, TouchIdResult};
 use macfly_core::calendar::{EventAlert, NewEvent, NewReminder, is_local_iso};
-use macfly_core::config::{ApprovalMethod, Config, Preset, data_dir};
+use macfly_core::config::{ApprovalMethod, Config, Preset, ProfileConfig, data_dir};
 use macfly_core::error::MacflyError;
 use macfly_core::import::{
     is_supported_note_file, is_supported_reminder_file, parse_notes_from_str,
@@ -1148,19 +1148,20 @@ fn run(cli: &Cli) -> Result<(), MacflyError> {
 }
 
 /// Gibt einen Plan aus — nie mit Prüfcode, damit ein Agent ihn nicht weiterreichen kann.
-fn emit_plan(cli: &Cli, plan: &StoredPlan) -> Result<(), MacflyError> {
+fn emit_plan(cli: &Cli, profile: &ProfileConfig, plan: &StoredPlan) -> Result<(), MacflyError> {
+    let plan = plan.for_output(&profile.dlp);
     match cli.format {
-        OutputFormat::Pretty => ui::render_plan(plan, cli.color.into()),
-        _ => emit_json(cli.format, &plan.for_output())?,
+        OutputFormat::Pretty => ui::render_plan(&plan, cli.color.into()),
+        _ => emit_json(cli.format, &plan)?,
     }
     Ok(())
 }
 
-/// `--no-redact` nur, wenn ein Mensch am Terminal sitzt — nicht in Pipes, Skripten oder Agenten-Aufrufen.
-fn ensure_redaction_bypass_allowed(no_redact: bool) -> Result<(), MacflyError> {
-    if no_redact && !io::stdin().is_terminal() {
+/// `--no-redact` und `--raw-html` nur, wenn ein Mensch am Terminal sitzt — nicht in Pipes, Skripten oder Agenten-Aufrufen.
+fn ensure_redaction_bypass_allowed(bypass: bool) -> Result<(), MacflyError> {
+    if bypass && !io::stdin().is_terminal() {
         return Err(MacflyError::ScopeDenied(
-            "`--no-redact` ist nur in einem interaktiven Terminal erlaubt (Schutz vor ungefilterter Weitergabe an KI-Modelle)."
+            "`--no-redact` und `--raw-html` sind nur in einem interaktiven Terminal erlaubt (Schutz vor ungefilterter Weitergabe an KI-Modelle)."
                 .to_string(),
         ));
     }
@@ -1514,7 +1515,8 @@ fn handle_notes(cli: &Cli, action: &NotesAction) -> Result<(), MacflyError> {
             raw_html,
             no_redact,
         } => {
-            ensure_redaction_bypass_allowed(*no_redact)?;
+            // HTML-Tags können Muster zerteilen, die Schwärzung greift dort nicht sicher.
+            ensure_redaction_bypass_allowed(*no_redact || *raw_html)?;
             let note = adapter.read(profile_name, profile, id, *raw_html, *no_redact)?;
             match cli.format {
                 OutputFormat::Pretty => {
@@ -1650,7 +1652,7 @@ fn handle_notes(cli: &Cli, action: &NotesAction) -> Result<(), MacflyError> {
                 operations,
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
     }
@@ -1797,7 +1799,7 @@ fn handle_mail(cli: &Cli, action: &MailAction) -> Result<(), MacflyError> {
                 }],
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
         MailAction::Rules { action } => handle_mail_rules(
@@ -2022,7 +2024,7 @@ fn handle_plan(cli: &Cli, action: &PlanAction) -> Result<(), MacflyError> {
             let plan = store.create(profile_name, profile, proposal, *ttl_secs)?;
             let plan = CalendarAdapter::new(cfg.script_timeout_secs)
                 .warn_about_duplicates(&store, plan)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
         PlanAction::Schema { action } => {
@@ -2075,7 +2077,7 @@ fn handle_plan(cli: &Cli, action: &PlanAction) -> Result<(), MacflyError> {
                     }
                 }
                 _ => {
-                    let plans: Vec<_> = plans.iter().map(|p| p.for_output()).collect();
+                    let plans: Vec<_> = plans.iter().map(|p| p.for_output(&profile.dlp)).collect();
                     emit_json(cli.format, &plans)?
                 }
             }
@@ -2083,7 +2085,7 @@ fn handle_plan(cli: &Cli, action: &PlanAction) -> Result<(), MacflyError> {
         }
         PlanAction::Inspect { plan_id } => {
             let plan = store.load(plan_id)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
         PlanAction::Approve {
@@ -2166,7 +2168,7 @@ fn handle_plan(cli: &Cli, action: &PlanAction) -> Result<(), MacflyError> {
                             approved.plan_id
                         );
                     }
-                    _ => emit_json(cli.format, &approved.for_output())?,
+                    _ => emit_json(cli.format, &approved.for_output(&profile.dlp))?,
                 }
                 return Ok(());
             }
@@ -2274,7 +2276,6 @@ fn handle_mail_rules(
     profile: &macfly_core::config::ProfileConfig,
     action: &MailRulesAction,
 ) -> Result<(), MacflyError> {
-    let rules = &profile.mail.rules;
     let notify = matches!(action, MailRulesAction::Run { notify: true, .. });
     let (scan_limit, ttl_days, create_plan, run) = match action {
         MailRulesAction::Init {
@@ -2354,9 +2355,17 @@ fn handle_mail_rules(
         Verdict::Passed,
         &lang.t(&format!("{scanned} Mails"), &format!("{scanned} mails")),
     );
+    if !out.unreadable.is_empty() {
+        eprintln!(
+            "Nicht lesbar, Regeln dort übersprungen: {}",
+            out.unreadable.join(", ")
+        );
+    }
     let total: usize = out.hits.iter().map(|h| h.messages.len()).sum();
     let trust = mail_trust::load(profile_name)?;
-    let trusted = trust.as_ref().filter(|t| t.matches(profile_name, rules));
+    let trusted = trust
+        .as_ref()
+        .filter(|t| t.matches(profile_name, &profile.mail));
     if !create_plan {
         if !matches!(cli.format, OutputFormat::Pretty) {
             return emit_json(cli.format, &out);
@@ -2506,8 +2515,11 @@ fn handle_mail_rules(
             }
         } else {
             match cli.format {
-                OutputFormat::Pretty => emit_plan(cli, &plan)?,
-                _ => emit_json(cli.format, &with_summary(&plan.for_output(), &summary)?)?,
+                OutputFormat::Pretty => emit_plan(cli, profile, &plan)?,
+                _ => emit_json(
+                    cli.format,
+                    &with_summary(&plan.for_output(&profile.dlp), &summary)?,
+                )?,
             }
         }
         if matches!(cli.format, OutputFormat::Pretty) {
@@ -2527,7 +2539,7 @@ fn handle_mail_rules(
         }
         return Ok(());
     }
-    emit_plan(cli, &plan)?;
+    emit_plan(cli, profile, &plan)?;
     Ok(())
 }
 
@@ -2635,14 +2647,14 @@ impl RunSummary {
     }
 }
 
-/// Hängt die Zusammenfassung als Feld `summary` an ein JSON-Objekt.
+/// Hängt die Zusammenfassung als Feld `run_summary` an ein JSON-Objekt (`summary` ist der Text des Plans).
 fn with_summary<T: Serialize>(
     value: &T,
     summary: &RunSummary,
 ) -> Result<serde_json::Value, MacflyError> {
     let mut v = serde_json::to_value(value)?;
     if let Some(o) = v.as_object_mut() {
-        o.insert("summary".to_string(), serde_json::to_value(summary)?);
+        o.insert("run_summary".to_string(), serde_json::to_value(summary)?);
     }
     Ok(v)
 }
@@ -2689,9 +2701,7 @@ fn handle_mail_rules_undo(
             .into_iter()
             .find(|r| {
                 r.undo_plan_id.is_none()
-                    && store.load(&r.plan_id).is_ok_and(|p| {
-                        matches!(p.status, PlanStatus::Applied | PlanStatus::PartiallyApplied)
-                    })
+                    && store.load(&r.plan_id).is_ok_and(|p| p.has_started())
             })
             .ok_or_else(|| {
                 MacflyError::NotFound("Kein ausgeführter Regel-Lauf zum Zurücknehmen".to_string())
@@ -2704,10 +2714,7 @@ fn handle_mail_rules_undo(
         )));
     }
     let run_plan = store.load(&record.plan_id)?;
-    if !matches!(
-        run_plan.status,
-        PlanStatus::Applied | PlanStatus::PartiallyApplied
-    ) {
+    if !run_plan.has_started() {
         return Err(MacflyError::PlanError(format!(
             "Plan '{}' wurde nicht ausgeführt (Status {:?}), es gibt nichts zurückzunehmen",
             record.plan_id, run_plan.status
@@ -2724,19 +2731,25 @@ fn handle_mail_rules_undo(
     }
     let listing_error = std::cell::RefCell::new(None);
     let built = mail_undo::build_undo(&record, |account, mailbox| {
-        match adapter.list(
-            profile_name,
-            profile,
-            &ListMailQuery {
-                account: Some(account.to_string()),
-                mailbox: Some(mailbox.to_string()),
-                unread_only: false,
-                query: None,
-                limit: scan_limit,
-                scan_limit,
-                with_unsubscribe: false,
-            },
-        ) {
+        match adapter
+            .list_with(
+                profile_name,
+                profile,
+                &ListMailQuery {
+                    account: Some(account.to_string()),
+                    mailbox: Some(mailbox.to_string()),
+                    unread_only: false,
+                    query: None,
+                    limit: scan_limit,
+                    scan_limit,
+                    with_unsubscribe: false,
+                },
+                &ScanOptions::default(),
+            )
+            .and_then(|res| {
+                require_readable(res.returned, &res.unreadable_mailboxes)?;
+                Ok(res)
+            }) {
             Ok(res) => res.messages,
             Err(e) => {
                 *listing_error.borrow_mut() = Some(e);
@@ -2773,7 +2786,7 @@ fn handle_mail_rules_undo(
             built.missing
         );
     }
-    emit_plan(cli, &plan)?;
+    emit_plan(cli, profile, &plan)?;
     Ok(())
 }
 
@@ -2804,7 +2817,7 @@ fn handle_mail_rules_add(
     if !exists {
         return Err(MacflyError::ConfigError {
             path: cfg_path.display().to_string(),
-            detail: "Config existiert nicht (zuerst `macfly init`)".to_string(),
+            detail: "Config existiert nicht (zuerst `macfly config init`)".to_string(),
         });
     }
     let (_, profile) = cfg.profile(Some(profile_name))?;
@@ -2919,7 +2932,7 @@ fn handle_mail_rules_trust(
         false,
         &|_| {},
     )?;
-    let hash = mail_trust::rules_hash(profile_name, rules)?;
+    let hash = mail_trust::rules_hash(profile_name, &profile.mail)?;
     println!(
         "Regelsatz für Profil '{profile_name}' ({} Regeln):",
         rules.len()
@@ -3093,7 +3106,7 @@ fn handle_calendar(cli: &Cli, action: &CalendarAction) -> Result<(), MacflyError
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
             let plan = adapter.warn_about_duplicates(&store, plan)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
         CalendarAction::Events {
@@ -3251,7 +3264,16 @@ fn handle_reminders(cli: &Cli, action: &RemindersAction) -> Result<(), MacflyErr
                 let due = r
                     .due_at
                     .as_deref()
-                    .and_then(|s| s.get(..10))
+                    // Mit Uhrzeit, außer bei ganztägigen (Mitternacht).
+                    .and_then(|s| {
+                        s.get(
+                            ..if s.get(11..16) == Some("00:00") {
+                                10
+                            } else {
+                                16
+                            },
+                        )
+                    })
                     .map(|d| format!(" *(due: {d})*"))
                     .unwrap_or_default();
                 md.push_str(&format!("- [ ] `[{}]` {}{}\n", r.list, r.title, due));
@@ -3291,6 +3313,7 @@ fn handle_reminders(cli: &Cli, action: &RemindersAction) -> Result<(), MacflyErr
                         list: item.list_override.or_else(|| list.clone()),
                         title: item.title,
                         notes: item.notes,
+                        due: item.due,
                         ..Default::default()
                     }));
                 }
@@ -3312,7 +3335,7 @@ fn handle_reminders(cli: &Cli, action: &RemindersAction) -> Result<(), MacflyErr
                 operations,
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
     }
@@ -3395,7 +3418,7 @@ fn handle_hygiene(cli: &Cli, action: &HygieneAction) -> Result<(), MacflyError> 
                 }],
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
     }
@@ -3404,7 +3427,9 @@ fn handle_hygiene(cli: &Cli, action: &HygieneAction) -> Result<(), MacflyError> 
 fn handle_index(cli: &Cli, action: &IndexAction) -> Result<(), MacflyError> {
     let (cfg, _, _) = Config::load_or_default(cli.config.as_deref())?;
     let (profile_name, profile) = cfg.profile(cli.profile.as_deref())?;
-    let path = data_dir().join("index.sqlite");
+    let path = index_path(&data_dir(), profile_name);
+    // Bis 0.14 gab es einen gemeinsamen Index für alle Profile; er wird nicht mehr gelesen.
+    let _ = fs::remove_file(data_dir().join("index.sqlite"));
     let mut index = SearchIndex::open(&path)?;
     let pretty = matches!(cli.format, OutputFormat::Pretty);
     match action {
@@ -3471,7 +3496,7 @@ fn handle_index(cli: &Cli, action: &IndexAction) -> Result<(), MacflyError> {
             source,
             limit,
         } => {
-            let hits = index.search(query, source.as_deref(), *limit)?;
+            let hits = index.search(profile, query, source.as_deref(), *limit)?;
             if pretty {
                 if hits.is_empty() {
                     println!("Keine Treffer.");
@@ -3566,7 +3591,7 @@ fn handle_music(cli: &Cli, action: &MusicAction) -> Result<(), MacflyError> {
                 }],
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
     }
@@ -3800,7 +3825,7 @@ fn handle_context(cli: &Cli, action: &ContextAction) -> Result<(), MacflyError> 
                     }],
                 };
                 let plan = store.create(profile_name, profile, proposal, 900)?;
-                emit_plan(cli, &plan)?;
+                emit_plan(cli, profile, &plan)?;
             } else {
                 match cli.format {
                     OutputFormat::Pretty => ui::render_meeting_prep(&prep, cli.color.into()),
@@ -3823,6 +3848,17 @@ fn handle_context(cli: &Cli, action: &ContextAction) -> Result<(), MacflyError> 
 fn handle_report(cli: &Cli, action: &ReportAction) -> Result<(), MacflyError> {
     let (cfg, _, _) = Config::load_or_default(cli.config.as_deref())?;
     let (profile_name, profile) = cfg.profile(cli.profile.as_deref())?;
+
+    if let ReportAction::DailyBrief { output } | ReportAction::WeeklyReview { output } = action
+        && output
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+    {
+        return Err(MacflyError::PlanError(
+            "Markdown gibt es nur für `report person`; hier bitte `.typ` oder `.pdf` angeben"
+                .to_string(),
+        ));
+    }
 
     let (output, typst_src, md_src) = match action {
         ReportAction::Person { query, output } => {
@@ -3916,6 +3952,27 @@ fn handle_skill(cli: &Cli, action: &SkillAction) -> Result<(), MacflyError> {
     }
 }
 
+/// `launchctl load` endet auch bei Fehlern mit 0 und meldet sie nur als Text.
+fn launchctl_load(plist_path: &std::path::Path) -> Result<(), MacflyError> {
+    let out = Command::new("launchctl")
+        .arg("load")
+        .arg(plist_path)
+        .output()?;
+    let message = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.success() && message.is_empty() {
+        return Ok(());
+    }
+    Err(MacflyError::ScriptError(format!(
+        "Zeitplan geschrieben ({}), aber nicht aktiviert: {}",
+        plist_path.display(),
+        if message.is_empty() {
+            format!("launchctl endete mit {}", out.status)
+        } else {
+            message
+        }
+    )))
+}
+
 fn handle_schedule(cli: &Cli, action: &ScheduleAction) -> Result<(), MacflyError> {
     let (cfg, _, _) = Config::load_or_default(cli.config.as_deref())?;
     let (profile_name, _) = cfg.profile(cli.profile.as_deref())?;
@@ -3955,7 +4012,7 @@ fn handle_schedule(cli: &Cli, action: &ScheduleAction) -> Result<(), MacflyError
                 .unwrap_or_else(|_| PathBuf::from("macfly"))
                 .display()
                 .to_string();
-            let args: Vec<String> = match task {
+            let task_args: Vec<String> = match task {
                 ScheduleTask::DailyBrief => vec![
                     "--profile".to_string(),
                     profile_name.to_string(),
@@ -3991,6 +4048,13 @@ fn handle_schedule(cli: &Cli, action: &ScheduleAction) -> Result<(), MacflyError
                     "audit".to_string(),
                 ],
             };
+            // Eine eigene Config gilt auch für den geplanten Lauf; launchd kennt kein aktuelles Verzeichnis.
+            let mut args = Vec::new();
+            if let Some(config) = &cli.config {
+                args.push("--config".to_string());
+                args.push(std::path::absolute(config)?.display().to_string());
+            }
+            args.extend(task_args);
             let log_dir = data_dir().join("logs");
             fs::create_dir_all(&log_dir)?;
             let xml = render_launchd_plist(
@@ -4015,10 +4079,7 @@ fn handle_schedule(cli: &Cli, action: &ScheduleAction) -> Result<(), MacflyError
                 .arg("unload")
                 .arg(&plist_path)
                 .output();
-            let _ = Command::new("launchctl")
-                .arg("load")
-                .arg(&plist_path)
-                .output();
+            launchctl_load(&plist_path)?;
 
             match cli.format {
                 OutputFormat::Pretty => println!(
@@ -4130,6 +4191,9 @@ fn print_mail_list(
                 "E-Mails: {} angezeigt (von {} Treffern, Profil: {})",
                 res.returned, res.total_matched, res.profile
             );
+            if !res.unreadable_mailboxes.is_empty() {
+                println!("Nicht lesbar: {}", res.unreadable_mailboxes.join(", "));
+            }
             println!();
             for m in &res.messages {
                 let date = m
@@ -4283,7 +4347,7 @@ fn handle_photos(cli: &Cli, action: &PhotosAction) -> Result<(), MacflyError> {
                 }],
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
         PhotosAction::Albums => {
@@ -4403,7 +4467,7 @@ fn handle_photos(cli: &Cli, action: &PhotosAction) -> Result<(), MacflyError> {
                 }],
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
     }
@@ -4499,7 +4563,7 @@ fn handle_safari(cli: &Cli, action: &SafariAction) -> Result<(), MacflyError> {
                 }],
             };
             let plan = store.create(profile_name, profile, proposal, 900)?;
-            emit_plan(cli, &plan)?;
+            emit_plan(cli, profile, &plan)?;
             Ok(())
         }
     }

@@ -68,6 +68,7 @@ function isoOrNull(val) {
         title: String(note.name() || "(Ohne Titel)"),
         account: accName,
         folder: fName,
+        folder_path: pathOf(acc, f),
         created_at: isoOrNull(note.creationDate()),
         modified_at: isoOrNull(note.modificationDate()),
         password_protected: isProtected,

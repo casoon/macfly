@@ -18,7 +18,6 @@ serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true
-unicode-normalization.workspace = true
 
 # Library crate: published to crates.io, no binary for dist to ship.
 [package.metadata.dist]

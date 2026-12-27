@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::calendar::{CalendarAdapter, RemindersAdapter};
 use crate::hygiene::HygieneAdapter;
-use crate::mail::{MOVE_CHUNK, MailAdapter, MailProgress};
+use crate::mail::{BlockEvent, MOVE_CHUNK, MailAdapter, MailProgress};
 use crate::music::MusicAdapter;
 use crate::notes::NotesAdapter;
 use crate::photos::PhotosAdapter;
@@ -36,6 +36,81 @@ pub fn move_totals(ops: &[PlanOperation]) -> (usize, usize) {
         ),
         _ => (mails, blocks),
     })
+}
+
+/// Hält fest, welche Mails verschoben sind und bei welchen das nach einem Abbruch unklar wäre.
+fn record_block(store: &PlanStore, plan: &mut StoredPlan, idx: usize, event: &BlockEvent) {
+    let mut unclear = plan.unclear_mails.remove(&idx).unwrap_or_default();
+    match event {
+        BlockEvent::Started(ids) => {
+            unclear.extend(
+                ids.iter()
+                    .filter(|id| !unclear.contains(id))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+        }
+        BlockEvent::Finished { ids, moved } => {
+            unclear.retain(|id| !ids.contains(id));
+            if !moved.is_empty() {
+                plan.moved_mails
+                    .entry(idx)
+                    .or_default()
+                    .extend(moved.iter().cloned());
+            }
+        }
+    }
+    if !unclear.is_empty() {
+        plan.unclear_mails.insert(idx, unclear);
+    }
+    let _ = store.save(plan);
+}
+
+/// Fügt weitere Fehler an; mehrere gescheiterte Stapel sollen alle in der Meldung stehen.
+fn join_errors(earlier: Option<MacflyError>, new: MacflyError) -> MacflyError {
+    match earlier {
+        None => new,
+        Some(MacflyError::ScriptError(first)) => {
+            let next = match new {
+                MacflyError::ScriptError(text) => text,
+                other => other.to_string(),
+            };
+            MacflyError::ScriptError(format!("{first}\n{next}"))
+        }
+        Some(first) => first,
+    }
+}
+
+/// Nennt den Befehl zum Fortsetzen, wenn ein Mail-Stapel nur teilweise lief.
+fn with_resume_hint(err: MacflyError, plan: &StoredPlan) -> MacflyError {
+    let hint = format!(
+        "Fortsetzen mit `macfly plan apply {} --resume`.",
+        plan.plan_id
+    );
+    match err {
+        _ if plan.status != PlanStatus::PartiallyApplied => err,
+        MacflyError::ScriptError(text) => MacflyError::ScriptError(format!("{text}\n{hint}")),
+        MacflyError::MailBusy(text) => MacflyError::MailBusy(format!("{text}. {hint}")),
+        other => other,
+    }
+}
+
+/// Ob nur noch Mail-Stapel folgen; sie sind voneinander unabhängig.
+fn only_batches(rest: &[PlanOperation]) -> bool {
+    !rest.is_empty()
+        && rest
+            .iter()
+            .all(|op| matches!(op, PlanOperation::MailMoveBatch { .. }))
+}
+
+/// Ein begonnener Mail-Stapel kann trotz Fehler Mails verschoben haben: Der Plan gilt dann als
+/// teilweise ausgeführt und lässt sich fortsetzen.
+fn status_after_failure(plan: &StoredPlan) -> PlanStatus {
+    if plan.has_started() {
+        PlanStatus::PartiallyApplied
+    } else {
+        PlanStatus::Failed
+    }
 }
 
 pub fn apply_approved_plan(
@@ -109,7 +184,8 @@ pub fn apply_approved_plan_with_progress(
         return Err(MacflyError::ApprovalError(hint));
     }
 
-    if !resume && now_unix() > plan.expires_at_unix {
+    // Nur ein schon begonnener Plan darf nach Ablauf weiterlaufen; `resume` verlängert keine Freigabe.
+    if !plan.has_started() && now_unix() > plan.expires_at_unix {
         return Err(MacflyError::ApprovalError(format!(
             "Freigabe für Plan '{}' ist abgelaufen",
             plan.plan_id
@@ -147,6 +223,9 @@ pub fn apply_approved_plan_with_progress(
     let (plan_mails, plan_blocks) = move_totals(&pending_ops);
     let (mut mails_before, mut blocks_before) = (0usize, 0usize);
 
+    let mut deferred: Option<MacflyError> = None;
+    let mut open_problem: Option<MacflyError> = None;
+
     for (idx, op) in plan.operations.clone().iter().enumerate() {
         if already_done.contains(&idx) {
             skipped_count += 1;
@@ -168,16 +247,40 @@ pub fn apply_approved_plan_with_progress(
             | PlanOperation::MailMove { .. }
             | PlanOperation::MailFlag { .. }
             | PlanOperation::MailCreateMailbox { .. }
-            | PlanOperation::MailMoveBatch { .. }
             | PlanOperation::MailSaveAttachments { .. } => {
-                mail.execute_operation_with(profile, op, &|e| match e {
-                    MailProgress::Moved { block, moved, .. } => on_progress(MailProgress::Moved {
-                        block: blocks_before + block,
-                        blocks: plan_blocks,
-                        moved: mails_before + moved,
-                        total: plan_mails,
-                    }),
-                    other => on_progress(other),
+                mail.execute_operation_with(profile, op, on_progress)
+            }
+            PlanOperation::MailMoveBatch { .. } => {
+                // Nach jedem Block sichern, welche Mails verschoben sind: Bricht der Stapel ab,
+                // lässt er sich fortsetzen und zurücknehmen.
+                let done = plan.moved_mails.get(&idx).cloned().unwrap_or_default();
+                let unclear = plan.unclear_mails.get(&idx).cloned().unwrap_or_default();
+                mail.move_batch(
+                    profile,
+                    op,
+                    &done,
+                    &unclear,
+                    &|e| match e {
+                        MailProgress::Moved { block, moved, .. } => {
+                            on_progress(MailProgress::Moved {
+                                block: blocks_before + block,
+                                blocks: plan_blocks,
+                                moved: mails_before + moved,
+                                total: plan_mails,
+                            });
+                        }
+                        other => on_progress(other),
+                    },
+                    &mut |event| record_block(store, &mut plan, idx, &event),
+                )
+                .and_then(|res| match res.problem {
+                    None => Ok(res.detail),
+                    // Einzelne sperrige Mails halten die übrigen Stapel nicht auf.
+                    Some(problem) if only_batches(&plan.operations[idx + 1..]) => {
+                        deferred = Some(problem);
+                        Ok(res.detail)
+                    }
+                    Some(problem) => Err(problem),
                 })
             }
             PlanOperation::ShortcutsRun { name, input } => {
@@ -202,6 +305,11 @@ pub fn apply_approved_plan_with_progress(
                 let (m, b) = move_totals(std::slice::from_ref(op));
                 mails_before += m;
                 blocks_before += b;
+                if let Some(problem) = deferred.take() {
+                    results.push(format!("FEHLER bei op {idx}: {problem}"));
+                    open_problem = Some(join_errors(open_problem.take(), problem));
+                    continue;
+                }
                 succeeded_count += 1;
                 plan.completed_ops.push(OperationRecord {
                     index: idx,
@@ -214,23 +322,18 @@ pub fn apply_approved_plan_with_progress(
                 let _ = store.save(&plan);
             }
             Err(err) => {
-                plan.status = if succeeded_count > 0 {
-                    PlanStatus::PartiallyApplied
-                } else {
-                    PlanStatus::Failed
-                };
-                let _ = store.save(&plan);
                 results.push(format!("FEHLER bei op {idx}: {err}"));
-                let _ = journal.record_apply(
-                    &plan.plan_id,
-                    profile_name,
-                    &plan.plan_hash,
-                    false,
-                    results,
-                );
-                return Err(err);
+                open_problem = Some(join_errors(open_problem.take(), err));
+                break;
             }
         }
+    }
+
+    if let Some(err) = open_problem {
+        plan.status = status_after_failure(&plan);
+        let _ = store.save(&plan);
+        let _ = journal.record_apply(&plan.plan_id, profile_name, &plan.plan_hash, false, results);
+        return Err(with_resume_hint(err, &plan));
     }
 
     plan.status = PlanStatus::Applied;
@@ -252,4 +355,94 @@ pub fn apply_approved_plan_with_progress(
         skipped_count,
         results,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use macfly_core::plan::{MailRef, PlanProposal};
+
+    fn setup(tag: &str, ttl_secs: u64) -> (PlanStore, AuditJournal, ProfileConfig, StoredPlan) {
+        let dir = std::env::temp_dir().join(format!("macfly-exec-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = PlanStore::new(dir.join("plans"));
+        // Beide Tests enden vor dem ersten Journal-Eintrag.
+        let journal = AuditJournal::default_journal();
+        let profile = ProfileConfig::default();
+        let plan = store
+            .create(
+                "default",
+                &profile,
+                PlanProposal {
+                    schema_version: "1.0".to_string(),
+                    summary: None,
+                    operations: vec![PlanOperation::MailMoveBatch {
+                        account: "A".to_string(),
+                        from_mailbox: "INBOX".to_string(),
+                        to_mailbox: "Archiv".to_string(),
+                        messages: vec![MailRef {
+                            local_id: "1".to_string(),
+                            subject: "s".to_string(),
+                        }],
+                    }],
+                },
+                ttl_secs,
+            )
+            .unwrap();
+        (store, journal, profile, plan)
+    }
+
+    #[test]
+    fn resume_does_not_extend_an_expired_approval() {
+        let (store, journal, profile, plan) = setup("expired", 600);
+        let mut approved = store.approve(&plan.plan_id, &plan.approval_code).unwrap();
+        approved.expires_at_unix = 1;
+        store.save(&approved).unwrap();
+        for resume in [false, true] {
+            let err = apply_approved_plan(
+                &store,
+                &journal,
+                &plan.plan_id,
+                "default",
+                &profile,
+                5,
+                resume,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("abgelaufen"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_batch_that_moved_mails_counts_as_partially_applied() {
+        let (store, _, _, mut plan) = setup("partial", 600);
+        assert_eq!(status_after_failure(&plan), PlanStatus::Failed);
+        let ids = ["1".to_string(), "2".to_string()];
+        // Abgewürgt: Der Ausgang des Blocks ist unklar, der Plan lässt sich fortsetzen.
+        record_block(&store, &mut plan, 0, &BlockEvent::Started(&ids));
+        assert_eq!(status_after_failure(&plan), PlanStatus::PartiallyApplied);
+        assert_eq!(store.load(&plan.plan_id).unwrap().unclear_mails[&0], ids);
+        // Zu Ende gelaufen, aber nichts verschoben: Es gibt nichts fortzusetzen.
+        let none = BlockEvent::Finished {
+            ids: &ids,
+            moved: &[],
+        };
+        record_block(&store, &mut plan, 0, &none);
+        assert_eq!(status_after_failure(&plan), PlanStatus::Failed);
+        let one = BlockEvent::Finished {
+            ids: &ids,
+            moved: &ids[..1],
+        };
+        record_block(&store, &mut plan, 0, &one);
+        assert_eq!(status_after_failure(&plan), PlanStatus::PartiallyApplied);
+        assert_eq!(store.load(&plan.plan_id).unwrap().moved_mails[&0], ["1"]);
+    }
+
+    #[test]
+    fn all_failed_batches_are_named() {
+        let err = |s: &str| MacflyError::ScriptError(s.to_string());
+        let joined = join_errors(Some(join_errors(None, err("a"))), err("b"));
+        assert_eq!(joined.to_string(), err("a\nb").to_string());
+    }
 }

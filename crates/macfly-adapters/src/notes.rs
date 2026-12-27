@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use macfly_core::config::{DlpConfig, ProfileConfig};
-use macfly_core::dlp::apply_dlp;
+use macfly_core::dlp::{apply_dlp, redact};
 use macfly_core::error::MacflyError;
 use macfly_core::html::{analyze_note_fidelity, html_to_clean_text};
 use macfly_core::model::{
@@ -13,10 +13,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::jxa::run_jxa;
 
-const SCRIPT_OVERVIEW: &str = include_str!("../scripts/notes_overview.js");
-const SCRIPT_LIST: &str = include_str!("../scripts/notes_list.js");
-const SCRIPT_READ: &str = include_str!("../scripts/notes_read.js");
-const SCRIPT_MUTATE: &str = include_str!("../scripts/notes_mutate.js");
+const SCRIPT_OVERVIEW: &str = concat!(
+    include_str!("../scripts/names.js"),
+    include_str!("../scripts/notes_common.js"),
+    include_str!("../scripts/notes_overview.js")
+);
+const SCRIPT_LIST: &str = concat!(
+    include_str!("../scripts/names.js"),
+    include_str!("../scripts/notes_common.js"),
+    include_str!("../scripts/notes_list.js")
+);
+const SCRIPT_READ: &str = concat!(
+    include_str!("../scripts/names.js"),
+    include_str!("../scripts/notes_common.js"),
+    include_str!("../scripts/notes_read.js")
+);
+const SCRIPT_MUTATE: &str = concat!(
+    include_str!("../scripts/names.js"),
+    include_str!("../scripts/notes_common.js"),
+    include_str!("../scripts/notes_mutate.js")
+);
 
 pub struct NotesAdapter {
     timeout_secs: u64,
@@ -87,6 +103,7 @@ struct RawReadResponse {
     title: Option<String>,
     account: Option<String>,
     folder: Option<String>,
+    folder_path: Option<String>,
     created_at: Option<String>,
     modified_at: Option<String>,
     password_protected: Option<bool>,
@@ -97,6 +114,9 @@ struct RawReadResponse {
 #[derive(Debug, Deserialize)]
 struct RawMutateResponse {
     ok: bool,
+    /// Das Profil sperrt den Ort, den Notizen für die Notiz oder den Ordner meldet.
+    #[serde(default)]
+    denied: bool,
     detail: String,
 }
 
@@ -128,7 +148,6 @@ impl NotesAdapter {
                     f.path
                 };
                 let allowed = profile.notes.is_account_allowed(&f.account)
-                    && profile.notes.is_folder_allowed(&f.name)
                     && profile.notes.is_folder_allowed(&path);
                 if !allowed {
                     hidden_folders += 1;
@@ -162,6 +181,19 @@ impl NotesAdapter {
     }
 
     pub fn list(
+        &self,
+        profile_name: &str,
+        profile: &ProfileConfig,
+        q: &ListNotesQuery,
+    ) -> Result<NotesListResult, MacflyError> {
+        let mut res = self.list_unredacted(profile_name, profile, q)?;
+        for n in &mut res.notes {
+            n.title = redact(&n.title, &profile.dlp);
+        }
+        Ok(res)
+    }
+
+    fn list_unredacted(
         &self,
         profile_name: &str,
         profile: &ProfileConfig,
@@ -242,7 +274,8 @@ impl NotesAdapter {
             .filter(|(_, paths)| paths.len() > 1)
             .collect();
 
-        let all_notes = self.list(
+        // Doppelte Titel an den echten Titeln erkennen, erst danach schwärzen.
+        let mut all_notes = self.list_unredacted(
             profile_name,
             profile,
             &ListNotesQuery {
@@ -252,8 +285,9 @@ impl NotesAdapter {
         )?;
 
         let mut by_title: BTreeMap<String, Vec<NoteSummary>> = BTreeMap::new();
-        for note in &all_notes.notes {
+        for note in &mut all_notes.notes {
             let norm = note.title.trim().to_lowercase();
+            note.title = redact(&note.title, &profile.dlp);
             if norm.is_empty() || norm == "(ohne titel)" {
                 continue;
             }
@@ -264,7 +298,7 @@ impl NotesAdapter {
             .into_iter()
             .filter(|(_, group)| group.len() > 1)
             .map(|(normalized_title, notes)| DuplicateTitleGroup {
-                normalized_title,
+                normalized_title: redact(&normalized_title, &profile.dlp),
                 count: notes.len(),
                 notes,
             })
@@ -315,6 +349,7 @@ impl NotesAdapter {
 
         let account = raw.account.unwrap_or_default();
         let folder = raw.folder.unwrap_or_default();
+        let folder_path = raw.folder_path.unwrap_or_else(|| folder.clone());
         let is_protected = raw.password_protected.unwrap_or(false);
 
         if !profile.notes.is_account_allowed(&account) {
@@ -322,9 +357,9 @@ impl NotesAdapter {
                 "Account '{account}' ist im Profil '{profile_name}' nicht freigegeben"
             )));
         }
-        if !profile.notes.is_folder_allowed(&folder) {
+        if !profile.notes.is_folder_allowed(&folder_path) {
             return Err(MacflyError::ScopeDenied(format!(
-                "Ordner '{folder}' ist im Profil '{profile_name}' gesperrt"
+                "Ordner '{folder_path}' ist im Profil '{profile_name}' gesperrt"
             )));
         }
         if profile.notes.skip_password_protected && is_protected {
@@ -353,9 +388,9 @@ impl NotesAdapter {
         Ok(NoteDetail {
             schema_version: "1.0".to_string(),
             id: raw.id.unwrap_or_else(|| id.to_string()),
-            title,
+            title: redact(&title, &dlp_cfg),
             account,
-            folder_path: folder.clone(),
+            folder_path,
             folder,
             created_at: raw.created_at,
             modified_at: raw.modified_at,
@@ -367,7 +402,7 @@ impl NotesAdapter {
             redactions: redacted.counts,
             truncated: redacted.truncated,
             body_text: redacted.text,
-            body_html: if include_raw_html { Some(html) } else { None },
+            body_html: include_raw_html.then(|| redact(&html, &dlp_cfg)),
         })
     }
 
@@ -400,7 +435,7 @@ impl NotesAdapter {
             _ => {}
         }
 
-        let payload = match op {
+        let mut payload = match op {
             PlanOperation::NotesCreate {
                 account,
                 folder,
@@ -466,11 +501,140 @@ impl NotesAdapter {
             }
         };
 
+        // Das Skript prüft die Regeln noch einmal an dem Ort, den Notizen wirklich meldet.
+        payload["scope"] = serde_json::to_value(&profile.notes)?;
+
         let res: RawMutateResponse =
             run_jxa("Apple Notes", SCRIPT_MUTATE, &payload, self.timeout_secs)?;
+        if res.denied {
+            return Err(MacflyError::ScopeDenied(res.detail));
+        }
         if !res.ok {
             return Err(MacflyError::ScriptError(res.detail));
         }
         Ok(res.detail)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_with_an_unknown_parent_counts_as_denied() {
+        let script = concat!(
+            include_str!("../scripts/names.js"),
+            include_str!("../scripts/notes_common.js"),
+            r#"
+            const folder = (id, name, container) => ({ id: () => id, name: () => name, container: container });
+            const parent = folder("1", "Privat", () => ({ id: () => "konto" }));
+            const list = [parent, folder("2", "Tief", () => parent), folder("3", "Lose", () => { throw new Error("x"); })];
+            const paths = buildFolderIndex({ folders: () => list }).pathById;
+            const allowed = (deny) => list.map((f) => folderAllowed({ deny_folders: deny }, paths[f.id()]));
+            JSON.stringify([allowed([]), allowed(["privat"])]);
+            "#
+        );
+        let res: serde_json::Value = run_jxa("test", script, &serde_json::json!({}), 30).unwrap();
+        assert_eq!(
+            res,
+            serde_json::json!([[true, true, false], [false, false, false]])
+        );
+    }
+
+    /// Führt `notes_mutate.js` gegen ein nachgebautes Notizen-Programm aus. `Application` wird
+    /// ersetzt, das Skript erreicht die echte App nicht.
+    fn mutate(profile: &ProfileConfig, mut input: serde_json::Value) -> serde_json::Value {
+        const FAKE: &str = r#"
+            const log = [];
+            const note = (id, files) => ({
+              id: () => id, name: () => id, passwordProtected: () => id === "locked",
+              attachments: { length: files }, _body: "alt",
+              get body() { return () => this._body; }, set body(v) { log.push("append " + id); this._body = v; },
+            });
+            const folder = (id, name, parent, notes) => {
+              const list = notes.slice(); const f = { id: () => id, name: () => name, container: () => parent };
+              list.id = () => notes.map((n) => n.id()); list.push = () => log.push("create in " + name);
+              f.notes = list; f.folders = { push: () => log.push("folder in " + name) }; return f;
+            };
+            const acc = { id: () => "acc", name: () => "iCloud" };
+            const work = folder("f1", "Arbeit", acc, [note("n1", 0), note("n2", 1), note("locked", 0)]);
+            const priv = folder("f2", "Privat", work, [note("p1", 0)]);
+            const deep = folder("f3", "Tief", priv, []);
+            const all = [work, priv, deep];
+            acc.folders = Object.assign(() => all, { push: () => log.push("top folder") });
+            const fakeApp = () => {
+              return { accounts: () => [acc], Note: (x) => x, Folder: (x) => x,
+                move: (n) => log.push("move " + n.id()), delete: (f) => log.push("delete " + f.name()) };
+            };
+        "#;
+        input["scope"] = serde_json::to_value(&profile.notes).unwrap();
+        let script = format!(
+            "{FAKE}\n{}\nfunction run() {{ let r; try {{ r = JSON.parse(start()); }} catch (e) {{ r = {{ error: e.message }}; }} return JSON.stringify({{ r, log }}); }}",
+            SCRIPT_MUTATE
+                .replace("function run()", "function start()")
+                .replace("Application(", "fakeApp(")
+        );
+        assert!(!script.contains("Application("), "erreicht die echte App");
+        run_jxa("test", &script, &input, 30).unwrap()
+    }
+
+    #[test]
+    fn writes_are_checked_against_the_real_folder() {
+        let mut profile = ProfileConfig::default();
+        profile.notes.deny_folders = vec!["Privat".to_string()];
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        for denied in [
+            r#"{"action":"notes_append","note_id":"p1","text":"x"}"#,
+            r#"{"action":"notes_append","note_id":"locked","text":"x"}"#,
+            r#"{"action":"notes_move","note_id":"p1","destination_folder":"Arbeit"}"#,
+            r#"{"action":"notes_move","note_id":"n1","destination_folder":"Tief"}"#,
+            r#"{"action":"notes_create","folder":"Tief","title":"t","body":"b"}"#,
+            r#"{"action":"notes_create_folder","name":"Neu","parent_folder":"Tief"}"#,
+            r#"{"action":"notes_move_folder_contents","source_folder_id":"f2","source_folder_path":"Arbeit","destination_folder_path":"Arbeit"}"#,
+            r#"{"action":"notes_delete_empty_folder","folder_id":"f3","folder_name":"Leer"}"#,
+        ] {
+            let out = mutate(&profile, j(denied));
+            assert_eq!(out["r"]["denied"], true, "{denied}: {out}");
+            assert_eq!(out["log"], serde_json::json!([]), "{denied}");
+        }
+        for (allowed, effect) in [
+            (
+                r#"{"action":"notes_append","note_id":"n1","text":"x"}"#,
+                "append n1",
+            ),
+            (
+                r#"{"action":"notes_create","folder":"Arbeit","title":"t","body":"b"}"#,
+                "create in Arbeit",
+            ),
+            (
+                r#"{"action":"notes_create_folder","name":"Neu","parent_folder":"Arbeit"}"#,
+                "folder in Arbeit",
+            ),
+        ] {
+            let out = mutate(&profile, j(allowed));
+            assert_eq!(out["log"], serde_json::json!([effect]), "{allowed}: {out}");
+        }
+    }
+
+    #[test]
+    fn folder_id_and_name_must_agree_and_attachments_are_kept() {
+        let profile = ProfileConfig::default();
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        for refused in [
+            r#"{"action":"notes_move_folder_contents","source_folder_id":"f2","source_folder_path":"Arbeit","destination_folder_path":"Tief"}"#,
+            r#"{"action":"notes_delete_empty_folder","folder_id":"f3","folder_name":"Leer"}"#,
+            r#"{"action":"notes_append","note_id":"n2","text":"x"}"#,
+        ] {
+            let out = mutate(&profile, j(refused));
+            assert!(out["r"]["error"].is_string(), "{refused}: {out}");
+            assert_eq!(out["log"], serde_json::json!([]), "{refused}");
+        }
+        let out = mutate(
+            &profile,
+            j(
+                r#"{"action":"notes_delete_empty_folder","folder_id":"f3","folder_name":"Arbeit/Privat/Tief"}"#,
+            ),
+        );
+        assert_eq!(out["log"], serde_json::json!(["delete Tief"]), "{out}");
     }
 }

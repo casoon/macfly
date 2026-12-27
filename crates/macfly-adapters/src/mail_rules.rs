@@ -8,11 +8,13 @@ use std::collections::{BTreeSet, HashMap};
 use macfly_core::config::{MailRule, MailScopeConfig, ProfileConfig};
 use macfly_core::error::MacflyError;
 use macfly_core::model::MailMessageSummary;
+use macfly_core::names::{fold, same_name};
 use macfly_core::plan::{MailRef, PlanOperation};
 use serde::Serialize;
-use unicode_normalization::UnicodeNormalization;
 
-use crate::mail::{ListMailQuery, MailAdapter, MailProgress, ScanOptions, age_days, today_days};
+use crate::mail::{
+    ListMailQuery, MailAdapter, MailProgress, ScanOptions, age_days, require_readable, today_days,
+};
 use crate::pacing::{Pacing, wait_until_calm};
 
 /// Treffer einer Regel in einem Postfach.
@@ -44,6 +46,9 @@ pub struct RuleReport {
 pub struct RulesOutcome {
     /// Je (Konto, Postfach) wie viele Mails geprüft wurden.
     pub scanned: Vec<(String, String, usize)>,
+    /// Postfächer, die Mail nicht lesen konnte (`Konto/Postfach`); ihre Regeln liefen nicht.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<String>,
     pub rules: Vec<RuleReport>,
     #[serde(skip)]
     pub hits: Vec<RuleHit>,
@@ -80,7 +85,7 @@ pub fn validate_rules(rules: &[MailRule]) -> Result<(), MacflyError> {
         {
             return Err(bad("leere Suchtexte sind nicht erlaubt"));
         }
-        if r.mailbox.eq_ignore_ascii_case(&r.move_to) {
+        if same_name(&r.mailbox, &r.move_to) {
             return Err(bad("Quell- und Zielpostfach sind gleich"));
         }
     }
@@ -88,8 +93,8 @@ pub fn validate_rules(rules: &[MailRule]) -> Result<(), MacflyError> {
 }
 
 fn contains_any(haystack: &str, needles: &[String]) -> bool {
-    let h = haystack.to_lowercase();
-    needles.iter().any(|n| h.contains(&n.to_lowercase()))
+    let h = fold(haystack);
+    needles.iter().any(|n| h.contains(&fold(n)))
 }
 
 fn rule_matches(rule: &MailRule, m: &MailMessageSummary, today: i64) -> bool {
@@ -140,9 +145,7 @@ pub fn match_rules(
 ) -> Vec<RuleHit> {
     let mut hits: Vec<RuleHit> = rules
         .iter()
-        .filter(|r| {
-            r.account.eq_ignore_ascii_case(account) && r.mailbox.eq_ignore_ascii_case(mailbox)
-        })
+        .filter(|r| same_name(&r.account, account) && same_name(&r.mailbox, mailbox))
         .map(|r| RuleHit {
             rule: r.name.clone(),
             account: r.account.clone(),
@@ -154,9 +157,7 @@ pub fn match_rules(
         .collect();
     let applicable: Vec<&MailRule> = rules
         .iter()
-        .filter(|r| {
-            r.account.eq_ignore_ascii_case(account) && r.mailbox.eq_ignore_ascii_case(mailbox)
-        })
+        .filter(|r| same_name(&r.account, account) && same_name(&r.mailbox, mailbox))
         .collect();
 
     for m in messages.iter().filter(|m| !m.flagged) {
@@ -179,7 +180,8 @@ fn calm(pacing: &Pacing, on_progress: &dyn Fn(MailProgress)) -> Result<(), Macfl
     wait_until_calm(pacing, &|e| on_progress(MailProgress::Pacing(e))).or_busy()
 }
 
-/// Liest für ausgewählte Mails Message-ID (und optional den Header) einzeln nach und trägt sie in `messages` ein.
+/// Liest für ausgewählte Mails Message-ID (und optional den Header) einzeln nach und trägt sie in
+/// `messages` ein. Zurück kommt das Postfach, falls Mail es dabei nicht lesen konnte.
 #[allow(clippy::too_many_arguments)]
 fn enrich(
     adapter: &MailAdapter,
@@ -192,7 +194,7 @@ fn enrich(
     with_unsubscribe: bool,
     wanted: &[String],
     messages: &mut [MailMessageSummary],
-) -> Result<(), MacflyError> {
+) -> Result<Vec<String>, MacflyError> {
     for chunk in wanted.chunks(ENRICH_CHUNK) {
         calm(pacing, on_progress)?;
         let res = adapter.list_with(
@@ -212,6 +214,9 @@ fn enrich(
                 only_ids: chunk.to_vec(),
             },
         )?;
+        if !res.unreadable_mailboxes.is_empty() {
+            return Ok(res.unreadable_mailboxes);
+        }
         let by_id: HashMap<String, MailMessageSummary> = res
             .messages
             .into_iter()
@@ -227,7 +232,7 @@ fn enrich(
             }
         }
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// Mails, die eine Regel treffen könnten, sobald die Header-Prüfung (`list_unsubscribe`) bestanden ist.
@@ -240,9 +245,7 @@ fn unsubscribe_candidates(
 ) -> Vec<String> {
     let relaxed: Vec<MailRule> = rules
         .iter()
-        .filter(|r| {
-            r.account.eq_ignore_ascii_case(account) && r.mailbox.eq_ignore_ascii_case(mailbox)
-        })
+        .filter(|r| same_name(&r.account, account) && same_name(&r.mailbox, mailbox))
         .map(|r| MailRule {
             list_unsubscribe: None,
             ..r.clone()
@@ -253,6 +256,11 @@ fn unsubscribe_candidates(
         .filter(|m| !m.flagged && relaxed.iter().any(|r| rule_matches(r, m, today)))
         .map(|m| m.local_id.clone())
         .collect()
+}
+
+/// Ließ sich der Header einer Mail nicht lesen, bleibt sie liegen: Sonst griffe eine spätere Regel.
+fn drop_unknown_headers(messages: &mut Vec<MailMessageSummary>, wanted: &[String]) {
+    messages.retain(|m| m.has_unsubscribe.is_some() || !wanted.contains(&m.local_id));
 }
 
 /// Wendet alle Regeln des Profils lesend an (kein Verschieben).
@@ -284,9 +292,7 @@ pub fn evaluate(
         overview
             .mailboxes
             .iter()
-            .find(|b| {
-                b.account.eq_ignore_ascii_case(account) && same_mailbox_name(&b.name, mailbox)
-            })
+            .find(|b| same_name(&b.account, account) && same_name(&b.name, mailbox))
             .map(|b| b.name.clone())
     };
 
@@ -298,6 +304,7 @@ pub fn evaluate(
 
     let today = today_days();
     let mut scanned = Vec::new();
+    let mut unreadable = Vec::new();
     let mut hits: Vec<RuleHit> = Vec::new();
     for (account, mailbox) in &sources {
         calm(&pacing, on_progress)?;
@@ -322,10 +329,17 @@ pub fn evaluate(
                 only_ids: Vec::new(),
             },
         )?;
-        scanned.push((account.clone(), mailbox.clone(), res.messages.len()));
+        // Ein gestörtes Konto hält die übrigen nicht auf.
+        if res.messages.is_empty() && !res.unreadable_mailboxes.is_empty() {
+            unreadable.append(&mut res.unreadable_mailboxes);
+            continue;
+        }
+        // Ohne Header oder Message-ID griffe eine spätere Regel, oder der Lauf ließe sich nicht
+        // zurücknehmen: Dann bleibt das ganze Postfach liegen.
+        let mut lost = Vec::new();
         if with_unsubscribe {
             let wanted = unsubscribe_candidates(rules, account, mailbox, &res.messages, today);
-            enrich(
+            lost = enrich(
                 adapter,
                 profile_name,
                 profile,
@@ -337,6 +351,7 @@ pub fn evaluate(
                 &wanted,
                 &mut res.messages,
             )?;
+            drop_unknown_headers(&mut res.messages, &wanted);
         }
         let mut found = match_rules(rules, &profile.mail, account, mailbox, &res.messages, today);
         if with_rfc_ids {
@@ -347,7 +362,7 @@ pub fn evaluate(
                     .filter(|m| m.rfc_message_id.is_none())
                     .map(|m| m.local_id.clone())
                     .collect();
-                enrich(
+                lost.extend(enrich(
                     adapter,
                     profile_name,
                     profile,
@@ -358,11 +373,18 @@ pub fn evaluate(
                     false,
                     &wanted,
                     &mut h.messages,
-                )?;
+                )?);
             }
         }
+        if let Some(name) = lost.into_iter().next() {
+            unreadable.push(name);
+            continue;
+        }
+        scanned.push((account.clone(), mailbox.clone(), res.messages.len()));
         hits.extend(found);
     }
+
+    require_readable(scanned.len(), &unreadable)?;
 
     let mut reports = Vec::new();
     for h in &mut hits {
@@ -388,6 +410,7 @@ pub fn evaluate(
 
     Ok(RulesOutcome {
         scanned,
+        unreadable,
         rules: reports,
         hits,
     })
@@ -487,19 +510,16 @@ pub fn to_operations(hits: &[RuleHit]) -> Vec<PlanOperation> {
         .collect()
 }
 
-/// Postfachnamen gleich, unabhängig von Groß-/Kleinschreibung und Unicode-Normalform.
-fn same_mailbox_name(a: &str, b: &str) -> bool {
-    let fold = |s: &str| s.nfc().collect::<String>().to_lowercase();
-    fold(a) == fold(b)
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
     fn mailbox_names_ignore_unicode_form_and_case() {
-        assert!(super::same_mailbox_name("Vertra\u{308}ge", "Vertr\u{e4}ge"));
-        assert!(super::same_mailbox_name("INBOX", "inbox"));
-        assert!(!super::same_mailbox_name("Vertraege", "Vertr\u{e4}ge"));
+        assert!(macfly_core::names::same_name(
+            "Vertra\u{308}ge",
+            "Vertr\u{e4}ge"
+        ));
+        assert!(macfly_core::names::same_name("INBOX", "inbox"));
+        assert!(!macfly_core::names::same_name("Vertraege", "Vertr\u{e4}ge"));
     }
 
     use super::*;
@@ -828,5 +848,18 @@ mod tests {
         let flagged = msg("3", "a@x.de", "2026-11-01T10:00:00Z", true, true);
         let ids = unsubscribe_candidates(&[news], "iCloud", "INBOX", &[old, fresh, flagged], today);
         assert_eq!(ids, vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn a_mail_with_an_unreadable_header_stays() {
+        let mail = |id: &str, header: Option<bool>| {
+            let mut m = msg(id, "a@x.de", "2026-11-01T10:00:00Z", true, false);
+            m.has_unsubscribe = header;
+            m
+        };
+        let mut messages = vec![mail("1", None), mail("2", Some(false)), mail("3", None)];
+        drop_unknown_headers(&mut messages, &["1".to_string(), "2".to_string()]);
+        let left: Vec<_> = messages.iter().map(|m| m.local_id.as_str()).collect();
+        assert_eq!(left, ["2", "3"]);
     }
 }

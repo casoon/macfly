@@ -13,6 +13,18 @@ function readInput() {
 
   if (action === "music_playlist_add") {
     const name = String(input.playlist || "");
+    const lib = Music.libraryPlaylists[0];
+    const missing = [];
+    const tracks = [];
+    // Erst alle Titel suchen: Fehlen alle, soll keine leere Playlist entstehen.
+    for (const id of new Set((input.track_ids || []).map(String))) {
+      const hits = lib.tracks.whose({ persistentID: id })();
+      if (hits.length === 0) missing.push(id);
+      else tracks.push({ id: id, track: hits[0] });
+    }
+    if (tracks.length === 0) {
+      throw new Error("Keine der " + missing.length + " Titel-IDs ist in der Mediathek. Nichts wurde geschrieben.");
+    }
     let created = false;
     let found = Music.userPlaylists.whose({ name: name })();
     let target;
@@ -29,22 +41,18 @@ function readInput() {
       }
       target = found[0];
     }
-    const lib = Music.libraryPlaylists[0];
-    const ids = input.track_ids || [];
+    // Schon enthaltene Titel überspringen, damit ein zweiter Lauf nach einem Abbruch nichts verdoppelt.
+    const present = new Set(created ? [] : (target.tracks.persistentID() || []).map(String));
     let added = 0;
-    const missing = [];
-    for (let i = 0; i < ids.length; i++) {
-      const hits = lib.tracks.whose({ persistentID: String(ids[i]) })();
-      if (hits.length === 0) {
-        missing.push(String(ids[i]));
-        continue;
-      }
-      Music.duplicate(hits[0], { to: target });
+    for (const t of tracks) {
+      if (present.has(t.id)) continue;
+      Music.duplicate(t.track, { to: target });
       added++;
     }
     let detail =
       (created ? "Playlist '" + name + "' angelegt, " : "Playlist '" + name + "': ") +
       added + " Titel hinzugefügt";
+    if (added < tracks.length) detail += ", " + (tracks.length - added) + " schon enthalten";
     if (missing.length > 0) detail += " (" + missing.length + " ID(s) nicht in der Mediathek)";
     return JSON.stringify({ ok: true, detail: detail });
   }

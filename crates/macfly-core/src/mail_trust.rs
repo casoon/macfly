@@ -3,14 +3,15 @@
 //! Ein Mensch vertraut dem Regelsatz einmal im Terminal (`macfly mail rules trust`).
 //! Gespeichert wird ein Hash aus Profil und Regeln. Solange er stimmt, darf die geplante
 //! Aufgabe Verschiebe-Pläne aus genau diesen Regeln selbst freigeben. Jede Änderung an den
-//! Regeln (Absender, Ausnahmen, Zielordner, Alter …) macht den Hash ungültig.
+//! Regeln (Absender, Ausnahmen, Zielordner, Alter …) und an den geschützten Absendern und
+//! Betreffen macht den Hash ungültig.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{MailRule, data_dir};
+use crate::config::{MailScopeConfig, data_dir};
 use crate::error::MacflyError;
 use crate::model::compute_sha256_hex;
 use crate::plan::{ensure_private_dir, write_private_file};
@@ -26,9 +27,18 @@ pub struct MailRulesTrust {
     pub trusted_at_unix: u64,
 }
 
-/// Hash über Profilname und alle Regeln (Reihenfolge zählt: die erste passende Regel gewinnt).
-pub fn rules_hash(profile_name: &str, rules: &[MailRule]) -> Result<String, MacflyError> {
-    let canonical = serde_json::to_string(rules)?;
+/// Hash über Profilname, alle Regeln (Reihenfolge zählt: die erste passende Regel gewinnt) und die
+/// geschützten Absender und Betreffe.
+pub fn rules_hash(profile_name: &str, mail: &MailScopeConfig) -> Result<String, MacflyError> {
+    let mut canonical = serde_json::to_string(&mail.rules)?;
+    // Nur wenn gesetzt: Ohne geschützte Einträge bleibt schon erteiltes Vertrauen gültig.
+    if !mail.protect_senders.is_empty() || !mail.protect_subjects.is_empty() {
+        canonical.push('\n');
+        canonical.push_str(&serde_json::to_string(&(
+            &mail.protect_senders,
+            &mail.protect_subjects,
+        ))?);
+    }
     Ok(format!(
         "sha256:{}",
         compute_sha256_hex(&format!("mail-rules\n{profile_name}\n{canonical}"))
@@ -36,9 +46,9 @@ pub fn rules_hash(profile_name: &str, rules: &[MailRule]) -> Result<String, Macf
 }
 
 impl MailRulesTrust {
-    pub fn matches(&self, profile_name: &str, rules: &[MailRule]) -> bool {
+    pub fn matches(&self, profile_name: &str, mail: &MailScopeConfig) -> bool {
         self.profile == profile_name
-            && rules_hash(profile_name, rules).is_ok_and(|h| h == self.rules_hash)
+            && rules_hash(profile_name, mail).is_ok_and(|h| h == self.rules_hash)
     }
 }
 
@@ -101,6 +111,7 @@ fn revoke_in(dir: &Path, profile_name: &str) -> Result<bool, MacflyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::MailRule;
 
     fn rule(name: &str, sender: &str, to: &str) -> MailRule {
         MailRule {
@@ -119,7 +130,11 @@ mod tests {
 
     #[test]
     fn any_change_to_the_rules_breaks_the_trust() {
-        let rules = vec![rule("gh", "@github.com", "Benachrichtigungen")];
+        let rules = MailScopeConfig {
+            rules: vec![rule("gh", "@github.com", "Benachrichtigungen")],
+            protect_senders: vec!["@bank.example".to_string()],
+            ..Default::default()
+        };
         let trust = MailRulesTrust {
             profile: "default".to_string(),
             rules_hash: rules_hash("default", &rules).unwrap(),
@@ -129,14 +144,19 @@ mod tests {
         assert!(trust.matches("default", &rules));
         assert!(!trust.matches("other", &rules));
         let mut changed = rules.clone();
-        changed[0].move_to = "Archive".to_string();
+        changed.rules[0].move_to = "Archive".to_string();
         assert!(!trust.matches("default", &changed));
         let mut widened = rules.clone();
-        widened[0].sender_contains.push("@gmail.com".to_string());
+        widened.rules[0]
+            .sender_contains
+            .push("@gmail.com".to_string());
         assert!(!trust.matches("default", &widened));
         let mut more = rules.clone();
-        more.push(rule("x", "y", "Z"));
+        more.rules.push(rule("x", "y", "Z"));
         assert!(!trust.matches("default", &more));
+        let mut unprotected = rules.clone();
+        unprotected.protect_senders.clear();
+        assert!(!trust.matches("default", &unprotected));
     }
 
     #[test]

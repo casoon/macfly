@@ -1,5 +1,5 @@
 use macfly_core::config::{DlpConfig, MailSignatureConfig, ProfileConfig};
-use macfly_core::dlp::apply_dlp;
+use macfly_core::dlp::{apply_dlp, redact};
 use macfly_core::error::MacflyError;
 use macfly_core::html::clean_mail_body;
 use macfly_core::model::{
@@ -15,10 +15,22 @@ use crate::jxa::run_jxa;
 use crate::pacing::{Calm, Pacing, PacingEvent, block_pause, wait_until_calm};
 
 const SCRIPT_OVERVIEW: &str = include_str!("../scripts/mail_overview.js");
-const SCRIPT_LIST: &str = include_str!("../scripts/mail_list.js");
-const SCRIPT_READ: &str = include_str!("../scripts/mail_read.js");
-const SCRIPT_ATTACHMENTS: &str = include_str!("../scripts/mail_attachments.js");
-const SCRIPT_MUTATE: &str = include_str!("../scripts/mail_mutate.js");
+const SCRIPT_LIST: &str = concat!(
+    include_str!("../scripts/names.js"),
+    include_str!("../scripts/mail_list.js")
+);
+const SCRIPT_READ: &str = concat!(
+    include_str!("../scripts/names.js"),
+    include_str!("../scripts/mail_read.js")
+);
+const SCRIPT_ATTACHMENTS: &str = concat!(
+    include_str!("../scripts/names.js"),
+    include_str!("../scripts/mail_attachments.js")
+);
+const SCRIPT_MUTATE: &str = concat!(
+    include_str!("../scripts/names.js"),
+    include_str!("../scripts/mail_mutate.js")
+);
 
 pub struct MailAdapter {
     timeout_secs: u64,
@@ -70,6 +82,9 @@ pub struct MailListResult {
     pub total_matched: usize,
     pub returned: usize,
     pub messages: Vec<MailMessageSummary>,
+    /// Postfächer, die Mail nicht lesen konnte; ihre Mails fehlen in `messages`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable_mailboxes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +107,8 @@ struct RawMailbox {
 struct RawMailListResponse {
     total_matched: usize,
     messages: Vec<RawMailSummary>,
+    #[serde(default)]
+    unreadable: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,6 +152,26 @@ pub const MOVE_CHUNK: usize = 10;
 struct RawMutateResponse {
     ok: bool,
     detail: String,
+    /// Verschobene Mails eines Blocks (`mail_move_batch`).
+    #[serde(default)]
+    moved: Vec<String>,
+    /// Gescheiterte Mails, die dabei doch noch verschoben worden sein können.
+    #[serde(default)]
+    unclear: Vec<String>,
+    /// Betreffe je `local_id` (`mail_subjects`).
+    #[serde(default)]
+    subjects: HashMap<String, String>,
+}
+
+/// Ein nicht lesbares Postfach darf nicht wie ein leeres aussehen.
+pub fn require_readable(found: usize, unreadable: &[String]) -> Result<(), MacflyError> {
+    if found == 0 && !unreadable.is_empty() {
+        return Err(MacflyError::ScriptError(format!(
+            "Apple Mail konnte nicht lesen: {}",
+            unreadable.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +195,8 @@ pub struct MailWithAttachments {
 #[derive(Debug, Deserialize)]
 struct RawAttachmentsResponse {
     messages: Vec<MailWithAttachments>,
+    #[serde(default)]
+    unreadable: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -313,9 +352,15 @@ impl MailAdapter {
         profile: &ProfileConfig,
         q: &ListMailQuery,
     ) -> Result<MailListResult, MacflyError> {
-        self.list_with(profile_name, profile, q, &ScanOptions::default())
+        let mut res = self.list_with(profile_name, profile, q, &ScanOptions::default())?;
+        require_readable(res.returned, &res.unreadable_mailboxes)?;
+        for m in &mut res.messages {
+            m.subject = redact(&m.subject, &profile.dlp);
+        }
+        Ok(res)
     }
 
+    /// Wie `list`, aber mit ungeschwärzten Betreffen: für Regeln und Pläne, nicht für Ausgaben.
     pub fn list_with(
         &self,
         profile_name: &str,
@@ -383,6 +428,7 @@ impl MailAdapter {
             total_matched: raw.total_matched,
             returned,
             messages,
+            unreadable_mailboxes: raw.unreadable,
         })
     }
 
@@ -500,12 +546,16 @@ impl MailAdapter {
             "limit": if q.limit == 0 { 50 } else { q.limit },
             "scan_limit": if q.scan_limit == 0 { 200 } else { q.scan_limit },
         });
-        let raw: RawAttachmentsResponse = run_jxa(
+        let mut raw: RawAttachmentsResponse = run_jxa(
             "Apple Mail",
             SCRIPT_ATTACHMENTS,
             &payload,
             self.timeout_secs.max(120),
         )?;
+        require_readable(raw.messages.len(), &raw.unreadable)?;
+        for m in &mut raw.messages {
+            m.subject = redact(&m.subject, &profile.dlp);
+        }
         Ok(raw.messages)
     }
 
@@ -569,7 +619,7 @@ impl MailAdapter {
             rfc_message_id: raw.rfc_message_id,
             account,
             mailbox,
-            subject,
+            subject: redact(&subject, &dlp_cfg),
             sender: raw.sender.unwrap_or_default(),
             to: raw.to,
             cc: raw.cc,
@@ -601,7 +651,7 @@ impl MailAdapter {
         op: &PlanOperation,
         on_progress: &dyn Fn(MailProgress),
     ) -> Result<String, MacflyError> {
-        let payload = match op {
+        let mut payload = match op {
             PlanOperation::MailCreateDraft {
                 account,
                 to,
@@ -677,18 +727,10 @@ impl MailAdapter {
                 "account": account,
                 "name": name,
             }),
-            PlanOperation::MailMoveBatch {
-                account,
-                from_mailbox,
-                to_mailbox,
-                messages,
-            } => serde_json::json!({
-                "action": "mail_move_batch",
-                "account": account,
-                "from_mailbox": from_mailbox,
-                "to_mailbox": to_mailbox,
-                "messages": messages,
-            }),
+            PlanOperation::MailMoveBatch { .. } => {
+                let res = self.move_batch(profile, op, &[], &[], on_progress, &mut |_| {})?;
+                return res.problem.map_or(Ok(res.detail), Err);
+            }
             PlanOperation::MailSaveAttachments {
                 account,
                 mailbox,
@@ -697,17 +739,19 @@ impl MailAdapter {
                 ext,
             } => {
                 let dest = profile.export.check_destination(destination)?;
+                let mut payload = serde_json::json!({
+                    "action": "mail_save_attachments",
+                    "account": account,
+                    "mailbox": mailbox,
+                    "messages": messages,
+                    "destination": dest.display().to_string(),
+                    "ext": ext,
+                });
+                self.restore_subjects(profile, &mut payload)?;
                 let res: RawSaveResponse = run_jxa(
                     "Apple Mail",
                     SCRIPT_MUTATE,
-                    &serde_json::json!({
-                        "action": "mail_save_attachments",
-                        "account": account,
-                        "mailbox": mailbox,
-                        "messages": messages,
-                        "destination": dest.display().to_string(),
-                        "ext": ext,
-                    }),
+                    &payload,
                     self.timeout_secs.max(120),
                 )?;
                 if !res.ok {
@@ -733,70 +777,224 @@ impl MailAdapter {
             }
         };
 
-        // Große Stapel an Mail.move hängen bei großen Postfächern (Timeouts): in Blöcken zu je
-        // MOVE_CHUNK Mails ausführen, jeder Block mit eigenem Timeout. Vor jedem Block wird
-        // gewartet, bis Mac und Mail ruhig sind, dazwischen kurz pausiert.
-        if let Some(messages) = payload.get("messages").and_then(|m| m.as_array())
-            && matches!(op, PlanOperation::MailMoveBatch { .. })
-        {
-            let timeout = self.timeout_secs.max(30 + MOVE_CHUNK as u64 * 3);
-            let pacing = Pacing::from(&profile.mail.pacing);
-            let total = messages.len();
-            let blocks = total.div_ceil(MOVE_CHUNK);
-            let mut details = Vec::new();
-            let mut last_block = Duration::ZERO;
-            for (i, chunk) in messages.chunks(MOVE_CHUNK).enumerate() {
-                if i > 0 {
-                    std::thread::sleep(block_pause(&pacing, last_block));
-                }
-                if let Calm::TooBusy {
-                    reading,
-                    waited_secs,
-                } = wait_until_calm(&pacing, &|e| on_progress(MailProgress::Pacing(e)))
-                {
-                    return Err(MacflyError::MailBusy(format!(
-                        "gave up after {waited_secs} s ({reading}); {} of {total} mail(s) already moved, a new `macfly mail rules run` rescans and continues",
-                        i * MOVE_CHUNK
-                    )));
-                }
-                let started = Instant::now();
-                let mut part = payload.clone();
-                part["messages"] = serde_json::Value::Array(chunk.to_vec());
-                let res: RawMutateResponse = run_jxa("Apple Mail", SCRIPT_MUTATE, &part, timeout)
-                    .map_err(|e| {
-                        MacflyError::ScriptError(format!(
-                            "Block {} von {blocks} fehlgeschlagen nach {} Mail(s): {e}. Bereits verschobene Mails bleiben verschoben; ein neuer `macfly mail rules run` scannt neu und setzt fort.",
-                            i + 1,
-                            i * MOVE_CHUNK
-                        ))
-                    })?;
-                if !res.ok {
-                    return Err(MacflyError::ScriptError(res.detail));
-                }
-                details.push(res.detail);
-                last_block = started.elapsed();
-                on_progress(MailProgress::Moved {
-                    block: i + 1,
-                    blocks,
-                    moved: ((i + 1) * MOVE_CHUNK).min(total),
-                    total,
-                });
-            }
-            return Ok(details.join("\n"));
-        }
-
-        // Verschieben und Markieren dauern pro Mail mehrere Sekunden: große Stapel brauchen mehr als das Standard-Timeout.
+        // Markieren dauert pro Mail mehrere Sekunden: große Stapel brauchen mehr als das Standard-Timeout.
         let batch = match op {
-            PlanOperation::MailMoveBatch { messages, .. }
-            | PlanOperation::MailFlag { messages, .. } => messages.len() as u64,
+            PlanOperation::MailFlag { messages, .. } => messages.len() as u64,
             _ => 0,
         };
         let timeout = self.timeout_secs.max(30 + batch * 3);
+        self.restore_subjects(profile, &mut payload)?;
         let res: RawMutateResponse = run_jxa("Apple Mail", SCRIPT_MUTATE, &payload, timeout)?;
         if !res.ok {
             return Err(MacflyError::ScriptError(res.detail));
         }
         Ok(res.detail)
+    }
+
+    /// Ausgaben zeigen Betreffe geschwärzt, die Gegenprobe im Skript braucht den echten. Passt der
+    /// echte Betreff nach derselben Schwärzung zum Plan, tritt er an dessen Stelle; sonst bleibt der
+    /// Plan-Betreff stehen und die Gegenprobe schlägt fehl.
+    fn restore_subjects(
+        &self,
+        profile: &ProfileConfig,
+        payload: &mut serde_json::Value,
+    ) -> Result<(), MacflyError> {
+        let ids = redacted_ids(payload);
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mailbox = payload
+            .get("mailbox")
+            .or_else(|| payload.get("from_mailbox"));
+        let res: RawMutateResponse = run_jxa(
+            "Apple Mail",
+            SCRIPT_MUTATE,
+            &serde_json::json!({
+                "action": "mail_subjects",
+                "account": payload["account"],
+                "mailbox": mailbox,
+                "ids": ids,
+            }),
+            self.timeout_secs.max(30 + ids.len() as u64),
+        )?;
+        put_back_subjects(payload, &res.subjects, &profile.dlp);
+        Ok(())
+    }
+
+    /// Verschiebt einen Stapel in Blöcken zu je `MOVE_CHUNK` Mails, jeder mit eigenem Timeout:
+    /// Große Stapel hängen bei großen Postfächern. Vor jedem Block wird gewartet, bis Mac und Mail
+    /// ruhig sind, dazwischen kurz pausiert.
+    ///
+    /// Mails, die sich nicht verschieben lassen, halten die übrigen nicht auf und stehen am Ende im Fehler.
+    ///
+    /// `done` und `unclear` stammen beim Fortsetzen aus dem ersten Lauf: verschobene Mails und
+    /// solche, deren Ausgang unbekannt ist. `on_block` meldet jeden Block vor und nach dem Verschieben.
+    pub fn move_batch(
+        &self,
+        profile: &ProfileConfig,
+        op: &PlanOperation,
+        done: &[String],
+        unclear: &[String],
+        on_progress: &dyn Fn(MailProgress),
+        on_block: &mut dyn FnMut(BlockEvent),
+    ) -> Result<BatchOutcome, MacflyError> {
+        let PlanOperation::MailMoveBatch {
+            account,
+            from_mailbox,
+            to_mailbox,
+            messages,
+        } = op
+        else {
+            return Err(MacflyError::PlanError(
+                "Operation ist kein `mail_move_batch`".to_string(),
+            ));
+        };
+        let open: Vec<_> = messages
+            .iter()
+            .filter(|m| !done.contains(&m.local_id))
+            .collect();
+        let timeout = self.timeout_secs.max(30 + MOVE_CHUNK as u64 * 3);
+        let pacing = Pacing::from(&profile.mail.pacing);
+        let total = messages.len();
+        let before = total - open.len();
+        let blocks = open.len().div_ceil(MOVE_CHUNK);
+        let mut details = Vec::new();
+        let mut problems = Vec::new();
+        if before > 0 {
+            details.push(format!("{before} Mail(s) schon im ersten Lauf verschoben"));
+        }
+        let mut last_block = Duration::ZERO;
+        let mut moved = before;
+        for (i, chunk) in open.chunks(MOVE_CHUNK).enumerate() {
+            if i > 0 {
+                std::thread::sleep(block_pause(&pacing, last_block));
+            }
+            if let Calm::TooBusy {
+                reading,
+                waited_secs,
+            } = wait_until_calm(&pacing, &|e| on_progress(MailProgress::Pacing(e)))
+            {
+                return Err(MacflyError::MailBusy(format!(
+                    "gave up after {waited_secs} s ({reading}); {moved} of {total} mail(s) already moved"
+                )));
+            }
+            let started = Instant::now();
+            let mut part = serde_json::json!({
+                "action": "mail_move_batch",
+                "account": account,
+                "from_mailbox": from_mailbox,
+                "to_mailbox": to_mailbox,
+                "messages": chunk,
+                "unclear": unclear,
+            });
+            let failed = |e: String| {
+                MacflyError::ScriptError(format!(
+                    "Block {} von {blocks} fehlgeschlagen: {e}. {moved} von {total} Mails sind verschoben.",
+                    i + 1
+                ))
+            };
+            self.restore_subjects(profile, &mut part)
+                .map_err(|e| failed(e.to_string()))?;
+            let ids: Vec<String> = chunk.iter().map(|m| m.local_id.clone()).collect();
+            on_block(BlockEvent::Started(&ids));
+            let settled = |open: &[String]| -> Vec<String> {
+                ids.iter()
+                    .filter(|id| !open.contains(id))
+                    .cloned()
+                    .collect()
+            };
+            let res: RawMutateResponse = run_jxa("Apple Mail", SCRIPT_MUTATE, &part, timeout)
+                .map_err(|e| {
+                    // Nur nach einem Timeout ist der Ausgang unklar: Andere Fehler meldet das Skript,
+                    // bevor es etwas verschiebt.
+                    if !matches!(e, MacflyError::Timeout { .. }) {
+                        on_block(BlockEvent::Finished {
+                            ids: &settled(unclear),
+                            moved: &[],
+                        });
+                    }
+                    failed(e.to_string())
+                })?;
+            on_block(BlockEvent::Finished {
+                ids: &settled(&res.unclear),
+                moved: &res.moved,
+            });
+            moved += res.moved.len();
+            if res.ok {
+                details.push(res.detail);
+            } else {
+                problems.push(res.detail);
+            }
+            last_block = started.elapsed();
+            on_progress(MailProgress::Moved {
+                block: i + 1,
+                blocks,
+                moved: (before + (i + 1) * MOVE_CHUNK).min(total),
+                total,
+            });
+        }
+        let problem = (!problems.is_empty()).then(|| {
+            MacflyError::ScriptError(format!(
+                "{moved} von {total} Mails verschoben. {}",
+                problems.join("\n")
+            ))
+        });
+        Ok(BatchOutcome {
+            detail: details.join("\n"),
+            problem,
+        })
+    }
+}
+
+/// Meldung von `move_batch` zu einem Block (`local_id`s).
+pub enum BlockEvent<'a> {
+    Started(&'a [String]),
+    Finished {
+        ids: &'a [String],
+        moved: &'a [String],
+    },
+}
+
+/// Ergebnis eines vollständig durchlaufenen Stapels.
+pub struct BatchOutcome {
+    pub detail: String,
+    /// Einzelne Mails ließen sich nicht verschieben (etwa: Betreff passt nicht).
+    pub problem: Option<MacflyError>,
+}
+
+/// `local_id`s der Mails, deren Betreff im Plan geschwärzte Stellen hat.
+fn redacted_ids(payload: &serde_json::Value) -> Vec<String> {
+    let listed = payload["messages"].as_array().into_iter().flatten();
+    listed
+        .map(|m| (&m["local_id"], &m["subject"]))
+        .chain(std::iter::once((
+            &payload["local_id"],
+            &payload["expected_subject"],
+        )))
+        .filter(|(_, s)| s.as_str().is_some_and(|s| s.contains("[REDACTED:")))
+        .filter_map(|(id, _)| id.as_str().map(str::to_string))
+        .collect()
+}
+
+fn put_back_subjects(
+    payload: &mut serde_json::Value,
+    actual: &HashMap<String, String>,
+    dlp: &DlpConfig,
+) {
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let real = |id: &serde_json::Value, expected: &serde_json::Value| {
+        let subject = actual.get(id.as_str()?)?;
+        (squash(&redact(subject, dlp)) == squash(expected.as_str()?)).then(|| subject.clone())
+    };
+    if let Some(list) = payload["messages"].as_array_mut() {
+        for m in list {
+            if let Some(subject) = real(&m["local_id"], &m["subject"]) {
+                m["subject"] = subject.into();
+            }
+        }
+    }
+    if let Some(subject) = real(&payload["local_id"], &payload["expected_subject"]) {
+        payload["expected_subject"] = subject.into();
     }
 }
 
@@ -809,6 +1007,117 @@ mod tests {
     fn mutate_script_checks_the_subject_before_touching_a_mail() {
         assert_eq!(SCRIPT_MUTATE.matches("checkSubject(").count(), 6); // Definition + 5 Aufrufe
         assert!(!SCRIPT_MUTATE.contains("input.local_ids"));
+    }
+
+    /// Führt `mail_mutate.js` gegen ein nachgebautes Mail aus; die echte App ist nicht erreichbar.
+    fn mutate(input: serde_json::Value) -> serde_json::Value {
+        const FAKE: &str = r#"
+            const log = [];
+            const boxes = {};
+            const mail = (id, subject) => ({ id: id, exists: () => true, subject: () => subject });
+            const box = (name, mails) => {
+              const b = { name: () => name, account: { name: () => "Büro" }, messages: {
+                id: () => mails.map((m) => m.id),
+                byId: (id) => { const m = mails.find((x) => x.id === id); return m ? Object.assign({ mailbox: b }, m) : { exists: () => false }; } } };
+              boxes[name] = b; return b;
+            };
+            const all = [box("INBOX", [mail(1, "Hallo"), mail(2, "Dein Code: 123456 von X"), mail(3, "Drei"), mail(4, "Hängt")]), box("Archiv", [])];
+            const account = { name: () => "Büro", mailboxes: () => all, emailAddresses: () => ["a@b.example"], fullName: () => "A B" };
+            const fakeApp = () => ({ accounts: () => [account], move: (ms) => {
+                const ids = [].concat(ms).map((m) => m.id);
+                if (ids.includes(4)) throw new Error("Zeit");
+                log.push(ids);
+              },
+              OutgoingMessage: (p) => { log.push(p.sender || "ohne Absender"); return { toRecipients: { push() {} }, ccRecipients: { push() {} } }; },
+              outgoingMessages: { push() {} }, Recipient: (x) => x });
+        "#;
+        let script = SCRIPT_MUTATE.replace("Application(", "fakeApp(");
+        assert!(!script.contains("Application("), "erreicht die echte App");
+        let at = script.rfind("(function () {").unwrap();
+        let script = format!(
+            "{FAKE}\n{}\nfunction start() {}\nfunction run() {{ let r; try {{ r = JSON.parse(start()); }} catch (e) {{ r = {{ error: e.message }}; }} return JSON.stringify({{ r, log }}); }}",
+            &script[..at],
+            script[at..]
+                .trim_start_matches("(function () ")
+                .trim_end()
+                .trim_end_matches(")();"),
+        );
+        run_jxa("test", &script, &input, 30).unwrap()
+    }
+
+    fn batch(unclear: &[&str], refs: &[(&str, &str)]) -> serde_json::Value {
+        let messages: Vec<_> = refs
+            .iter()
+            .map(|(id, s)| serde_json::json!({"local_id": id, "subject": s}))
+            .collect();
+        mutate(serde_json::json!({
+            "action": "mail_move_batch", "account": "bu\u{308}ro", "from_mailbox": "inbox",
+            "to_mailbox": "Archiv", "messages": messages, "unclear": unclear,
+        }))
+    }
+
+    #[test]
+    fn only_mails_of_an_interrupted_block_may_be_gone() {
+        let first = batch(&[], &[("1", "Hallo"), ("99", "Weg")]);
+        assert_eq!(first["r"]["ok"], false, "{first}");
+        assert_eq!(first["r"]["moved"], serde_json::json!(["1"]));
+        let resumed = batch(&["99"], &[("99", "Weg"), ("3", "Drei")]);
+        assert_eq!(resumed["r"]["ok"], true, "{resumed}");
+        assert_eq!(resumed["r"]["moved"], serde_json::json!(["3", "99"]));
+        // Scheitern Sammel- und Einzelaufruf, kann die Mail trotzdem verschoben sein.
+        let stuck = batch(&[], &[("3", "Drei"), ("4", "Hängt")]);
+        assert_eq!(stuck["r"]["ok"], false, "{stuck}");
+        assert_eq!(stuck["r"]["moved"], serde_json::json!(["3"]));
+        assert_eq!(stuck["r"]["unclear"], serde_json::json!(["4"]));
+        // Nie gefunden oder falscher Betreff: bleibt auch beim Fortsetzen ein Fehler.
+        assert_eq!(batch(&["3"], &[("99", "Weg")])["r"]["ok"], false);
+        assert_eq!(batch(&["3"], &[("3", "Falsch")])["r"]["ok"], false);
+    }
+
+    #[test]
+    fn redacted_subjects_still_identify_a_mail() {
+        let real = mutate(serde_json::json!({
+            "action": "mail_subjects", "account": "büro", "mailbox": "INBOX", "ids": ["2", "99"],
+        }));
+        let actual: HashMap<String, String> =
+            serde_json::from_value(real["r"]["subjects"].clone()).unwrap();
+        assert_eq!(actual.len(), 1);
+        let dlp = DlpConfig::default();
+        let shown = redact(&actual["2"], &dlp);
+        assert!(shown.contains("[REDACTED:"), "{shown}");
+        for (subject, accepted) in [
+            (shown.as_str(), true),
+            ("[REDACTED:IBAN_1]", false),
+            ("Ihr [REDACTED:OTP_CODE_1]", false),
+        ] {
+            let mut payload =
+                serde_json::json!({ "messages": [{ "local_id": "2", "subject": subject }] });
+            assert_eq!(redacted_ids(&payload), ["2"]);
+            put_back_subjects(&mut payload, &actual, &dlp);
+            let sent = payload["messages"][0]["subject"].as_str().unwrap();
+            assert_eq!(batch(&[], &[("2", sent)])["r"]["ok"], accepted, "{subject}");
+        }
+        let mut single = serde_json::json!({ "local_id": "2", "expected_subject": shown });
+        put_back_subjects(&mut single, &actual, &dlp);
+        assert_eq!(single["expected_subject"], actual["2"].as_str());
+        // Ohne geschwärzte Stelle wird Mail nicht zusätzlich gefragt.
+        assert!(redacted_ids(&serde_json::json!({ "expected_subject": "Hallo" })).is_empty());
+    }
+
+    #[test]
+    fn drafts_use_the_address_of_the_named_account() {
+        let draft = |account: Option<&str>| {
+            mutate(serde_json::json!({
+                "action": "mail_create_draft", "account": account, "to": ["x@y.example"],
+                "subject": "s", "body": "b", "signature_source": "none",
+            }))
+        };
+        assert_eq!(
+            draft(Some("büro"))["log"],
+            serde_json::json!(["A B <a@b.example>"])
+        );
+        assert_eq!(draft(None)["log"], serde_json::json!(["ohne Absender"]));
+        assert!(draft(Some("fehlt"))["r"]["error"].is_string());
     }
 
     #[test]

@@ -58,6 +58,9 @@ pub struct RemindersListResult {
     pub returned: usize,
     pub reminders: Vec<ReminderItem>,
     pub lists: Vec<ListSummary>,
+    /// Listen, die Erinnerungen nicht lesen konnte; ihre Einträge fehlen.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable_lists: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +132,8 @@ struct RawRemindersResponse {
     reminders: Vec<ReminderItem>,
     #[serde(default)]
     lists: Vec<ListSummary>,
+    #[serde(default)]
+    unreadable_lists: Vec<String>,
 }
 
 impl CalendarAdapter {
@@ -325,6 +330,7 @@ impl RemindersAdapter {
             returned,
             reminders: raw.reminders,
             lists: raw.lists,
+            unreadable_lists: raw.unreadable_lists,
         })
     }
 
@@ -489,6 +495,78 @@ mod tests {
         assert_eq!(names(&overlaps), ["AB"]);
         assert_eq!(overlaps[0].gap_minutes, -60);
         assert_eq!(names(&tight), ["AC", "BC"]);
+    }
+
+    /// Führt ein Leseskript gegen eine nachgebaute App aus; die echte ist nicht erreichbar.
+    fn read_with_fake(script: &str, fake: &str, input: serde_json::Value) -> serde_json::Value {
+        let script = script.replace("Application(", "fakeApp(");
+        assert!(!script.contains("Application("), "erreicht die echte App");
+        run_jxa("test", &format!("{fake}\n{script}"), &input, 30).unwrap()
+    }
+
+    #[test]
+    fn the_calendar_window_includes_running_events_and_ends_at_midnight() {
+        const FAKE: &str = r#"
+            const t = new Date();
+            const on = (d, h) => new Date(t.getFullYear(), t.getMonth(), t.getDate() + d, h || 0);
+            const list = [
+              ["gestern", on(-1, 9), on(-1, 10), false],
+              ["gestern ganztägig", on(-1), on(0), true],
+              ["läuft", on(-3), on(2), true],
+              ["heute", on(0, 9), on(0, 10), false],
+              ["letzter Tag", on(1, 23), on(2, 1), false],
+              ["Tag danach", on(2), on(3), true],
+              ["Serie über Nacht", on(-8, 22), on(-7, 6), false, "FREQ=DAILY"],
+            ].map(([summary, startDate, endDate, alldayEvent, rule]) => ({ summary, startDate, endDate, alldayEvent, rule }));
+            const events = list.map((e) => ({ endDate: () => e.endDate, properties: () => ({ ...e, uid: e.summary }) }));
+            for (const k of ["summary", "startDate", "endDate", "alldayEvent"]) events[k] = () => list.map((e) => e[k]);
+            events.uid = events.summary;
+            events.location = events.excludedDates = () => list.map(() => null);
+            events.recurrence = () => list.map((e) => e.rule || null);
+            const fakeApp = () => ({ calendars: () => [{ name: () => "Büro", events: events }] });
+        "#;
+        let res = read_with_fake(SCRIPT_CALENDAR, FAKE, serde_json::json!({ "days": 2 }));
+        assert_eq!(res["unreadable_calendars"], serde_json::json!([]), "{res}");
+        let mut titles: Vec<&str> = res["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["title"].as_str().unwrap())
+            .collect();
+        titles.sort_unstable();
+        assert_eq!(
+            titles,
+            [
+                "Serie über Nacht",
+                "Serie über Nacht",
+                "Serie über Nacht",
+                "heute",
+                "letzter Tag",
+                "läuft"
+            ]
+        );
+    }
+
+    #[test]
+    fn reminders_due_today_are_not_overdue_and_unreadable_lists_are_named() {
+        const FAKE: &str = r#"
+            const t = new Date();
+            const on = (d) => new Date(t.getFullYear(), t.getMonth(), t.getDate() + d);
+            const items = [["gestern", on(-1)], ["heute", on(0)], ["eben", new Date(t.getTime() - 1000)], ["ohne", null]];
+            const col = (i) => () => items.map((x) => x[i]);
+            const open = { name: col(0), id: col(0), dueDate: col(1), creationDate: col(1), priority: () => [] };
+            const broken = { name: () => { throw new Error("kaputt"); } };
+            const fakeApp = () => ({ lists: () => [["A", open], ["B", broken]].map(([n, o]) => ({ name: () => n, reminders: { whose: () => o } })) });
+        "#;
+        let res = read_with_fake(SCRIPT_REMINDERS, FAKE, serde_json::json!({}));
+        assert_eq!(res["unreadable_lists"], serde_json::json!(["B"]));
+        let overdue = |title: &str| {
+            let all = res["reminders"].as_array().unwrap();
+            all.iter().find(|r| r["title"] == title).unwrap()["overdue"] == true
+        };
+        assert!(overdue("gestern"));
+        assert!(!overdue("heute"));
+        assert!(!overdue("ohne"));
     }
 
     /// Führt nur die reine Rechenfunktion in `osascript` aus, ohne App und ohne Berechtigung.
